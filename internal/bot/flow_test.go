@@ -211,6 +211,36 @@ func newFlowBot(t *testing.T) (*Bot, *storage.DB, *fakeCaller) {
 	return b, db, fc
 }
 
+func TestRunLoadsBotIdentity(t *testing.T) {
+	b, _, fc := newFlowBot(t)
+	b.cfg.DBPath = filepath.Join(t.TempDir(), "run.db")
+	b.me = nil
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	fc.resp["getUpdates"] = `[]`
+	fc.errWhen = func(method string, _ *telegoapi.RequestData) bool {
+		if method == "getUpdates" {
+			cancel()
+		}
+		return false
+	}
+	if err := b.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if b.me == nil || b.me.ID != testBotID || b.Username() != "antispam_bot" || fc.callCount("getUpdates") != 1 {
+		t.Fatalf("startup did not load bot identity and start polling: user=%+v calls=%v", b.me, fc.callList())
+	}
+}
+
+func TestRunRejectsEmptyBotIdentity(t *testing.T) {
+	b, _, fc := newFlowBot(t)
+	b.cfg.DBPath = filepath.Join(t.TempDir(), "run.db")
+	fc.resp["getMe"] = `null`
+	if err := b.Run(t.Context()); err == nil || err.Error() != "get me: empty bot info" || fc.callCount("getUpdates") != 0 {
+		t.Fatalf("startup must fail before polling without bot identity: %v", err)
+	}
+}
+
 func completeTestCaptcha(ctx context.Context, b *Bot, p *captcha.Pending) error {
 	unlock, err := b.rights.lock(ctx, p.ChatID, p.UserID, false)
 	if err != nil {

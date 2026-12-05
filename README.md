@@ -197,7 +197,7 @@ go test -tags stdjson -race -count=1 -skip '^TestLive' ./...
 gofmt -l .            # пустой вывод = код отформатирован
 ```
 
-`make test` запускает race-тесты, включая `TestLive*`, если экспортированы ключи провайдеров. Команда выше исключает реальные запросы к LLM. Для `make vuln` используй `govulncheck` v1.9.0 из CI. Та же проверка доступна командой `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -tags stdjson ./...`.
+`make test` запускает race-тесты, включая `TestLive*`, если экспортированы ключи провайдеров. Команда выше исключает реальные запросы к LLM. Для `make vuln` используй `govulncheck` v1.10.0 из CI. Та же проверка доступна командой `go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -tags stdjson ./...`.
 
 Для `make lint` нужен `golangci-lint` с поддержкой Go 1.27, начиная с v2.13.0. Проверь через `golangci-lint version`, что сам инструмент собран с Go 1.27 или новее. [Поддержка версий Go](https://golangci-lint.run/docs/welcome/faq/#which-go-versions-are-supported) · [Выпуск v2.13.0](https://github.com/golangci/golangci-lint/releases/tag/v2.13.0)
 

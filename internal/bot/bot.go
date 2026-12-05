@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -210,7 +211,10 @@ func (b *Bot) Run(parent context.Context) error {
 	if err != nil {
 		return fmt.Errorf("get me: %w", err)
 	}
-	b.me = me
+	if me == nil {
+		return errors.New("get me: empty bot info")
+	}
+	b.me = &telego.User{ID: me.ID, IsBot: me.IsBot, FirstName: me.FirstName, Username: me.Username}
 
 	muteRestoreCtx, cancelMuteRestore := context.WithTimeout(ctx, 30*time.Second)
 	b.reconcileManualMutes(muteRestoreCtx)
