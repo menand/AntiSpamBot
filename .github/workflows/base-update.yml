@@ -11,7 +11,7 @@ name: Base image update check
 
 on:
   schedule:
-    - cron: '0 * * * *' # каждый час, :00
+    - cron: '17 * * * *' # каждый час, вне пиковой нагрузки в начале часа
   workflow_dispatch: # ручной запуск для отладки
 
 permissions:
