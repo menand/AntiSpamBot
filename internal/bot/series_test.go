@@ -158,7 +158,7 @@ func TestRestoreResumesRemainingSeriesStages(t *testing.T) {
 }
 
 // waitForWithin — waitFor с нестандартным дедлайном (определён в
-// review_fixes_test.go): для путей длиннее пяти секунд, например лестницы
+// flowhelpers_test.go): для путей длиннее пяти секунд, например лестницы
 // ретраев отправки.
 func waitForWithin(t *testing.T, within time.Duration, cond func() bool) {
 	t.Helper()

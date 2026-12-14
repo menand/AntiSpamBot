@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // MigrateChat переносит настройки и состояние с oldID на newID и
@@ -22,6 +23,29 @@ func (d *DB) MigrateChat(ctx context.Context, oldID, newID int64) error {
 		return fmt.Errorf("migrate begin tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
+
+	// Статус одобрения и остальные данные переезжают одной транзакцией.
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO chats (chat_id, title, type, username, bot_added_at, updated_at, approval_status)
+		SELECT ?, title, 'supergroup', username, bot_added_at, updated_at, approval_status
+		FROM chats WHERE chat_id = ?
+		ON CONFLICT(chat_id) DO UPDATE SET
+			title = coalesce(chats.title, excluded.title),
+			type = excluded.type,
+			username = coalesce(chats.username, excluded.username),
+			bot_added_at = coalesce(chats.bot_added_at, excluded.bot_added_at),
+			updated_at = max(chats.updated_at, excluded.updated_at),
+			approval_status = excluded.approval_status
+	`, newID, oldID); err != nil {
+		return fmt.Errorf("migrate chat approval: %w", err)
+	}
+
+	// До объединения истории триггер закроет вход именно в старой группе.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO events (chat_id, user_id, kind, at)
+		SELECT chat_id, user_id, ?, ? FROM pending_replies WHERE chat_id = ?`,
+		EventPass, time.Now().Unix(), oldID); err != nil {
+		return fmt.Errorf("finish migrated reply waits: %w", err)
+	}
 
 	// events — PK здесь id; chat_id можно просто переписать.
 	if _, err := tx.ExecContext(ctx,
@@ -171,9 +195,13 @@ func (d *DB) MigrateChat(ctx context.Context, oldID, newID int64) error {
 		return fmt.Errorf("drop old owner_dm_links: %w", err)
 	}
 
-	// Миграция прерывает капчу, включая подготовку. Старые message ID
-	// недействительны, а live-обработчик снимает ограничение в новом чате.
-	// Конечный restrict_until страхует подготовку при обрыве обработчика.
+	// Нулевая стадия приостановленной капчи отмечает перенос: карточка
+	// устарела, а снятие ограничения должно пережить рестарт и ошибки API.
+	if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE pending_captchas SET chat_id = ?,
+		message_id = 0, ephemeral_msg_id = 0, thread_id = 0, stage = 0, suspended = 1
+		WHERE chat_id = ?`, newID, oldID); err != nil {
+		return fmt.Errorf("migrate pending captchas: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM pending_captchas WHERE chat_id = ?`, oldID); err != nil {
 		return fmt.Errorf("drop old pending_captchas: %w", err)
@@ -228,9 +256,10 @@ func (d *DB) MigrateChat(ctx context.Context, oldID, newID int64) error {
 		`UPDATE spam_verdicts SET chat_id = ?, bot_msg_id = 0, target_msg_id = 0 WHERE chat_id = ?`, newID, oldID); err != nil {
 		return fmt.Errorf("migrate spam verdicts: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO spam_verdict_targets (verdict_id, chat_id, status)
-		SELECT verdict_id, ?, status FROM spam_verdict_targets WHERE chat_id = ?
-		ON CONFLICT (verdict_id, chat_id) DO UPDATE SET status = max(status, excluded.status)`, newID, oldID); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO spam_verdict_targets (verdict_id, chat_id, status, retry_not_before)
+		SELECT verdict_id, ?, status, retry_not_before FROM spam_verdict_targets WHERE chat_id = ?
+		ON CONFLICT (verdict_id, chat_id) DO UPDATE SET status = max(status, excluded.status),
+			retry_not_before = max(retry_not_before, excluded.retry_not_before)`, newID, oldID); err != nil {
 		return fmt.Errorf("migrate spam verdict targets: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM spam_verdict_targets WHERE chat_id = ?`, oldID); err != nil {
@@ -262,9 +291,7 @@ func (d *DB) MigrateChat(ctx context.Context, oldID, newID int64) error {
 		return fmt.Errorf("drop old attempts: %w", err)
 	}
 
-	// chats — удаляем старую строку реестра. Новая либо уже существует
-	// (от более ранних событий в supergroup), либо создастся на следующем
-	// событии; синтезировать её здесь незачем.
+	// Новая строка реестра теперь содержит статус одобрения.
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM chats WHERE chat_id = ?`, oldID); err != nil {
 		return fmt.Errorf("drop old chats: %w", err)

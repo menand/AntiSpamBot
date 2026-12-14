@@ -124,7 +124,7 @@ func (b *Bot) handleApprovalCallback(ctx *th.Context, query telego.CallbackQuery
 	}
 	if !exists {
 		// Бот вышел/был кикнут или чат перенесён в супергруппу: живого
-		// вопроса по этому chat_id уже нет (см. carryApprovalOnMigrate).
+		// вопроса по этому chat_id уже нет (см. promptMigratedApproval).
 		// Записывать статус заново нельзя — он оживил бы мёртвый чат.
 		b.replyToApproval(ctx, query.Message,
 			"ℹ️ Чат больше не в реестре бота (бот вышел или перенесён в супергруппу).")
@@ -418,53 +418,41 @@ func (b *Bot) missingRightsHint(ctx context.Context, chatID int64) string {
 	return "Мне не хватает прав: " + strings.Join(missing, ", ") + "."
 }
 
-// carryApprovalOnMigrate переносит статус подтверждения на новый chat_id при
-// апгрейде basic group → supergroup. MigrateChat удаляет старую строку
-// реестра, поэтому статус читается ДО миграции. Без переноса мигрировавший
-// approved-чат молча ушёл бы в ожидание подтверждения, а pending — потерял
-// бы статус вовсе (старые кнопки указывали бы на мёртвый chat_id). Статус
-// переносится КАК ЕСТЬ; pending при этом переспрашивается с новым chat_id.
-func (b *Bot) carryApprovalOnMigrate(ctx context.Context, oldID, newID int64) {
-	status, exists, err := b.db.GetChatApproval(ctx, oldID)
+// Старые кнопки указывают на прежний chat_id. После переноса запрашиваем
+// решение по новому чату.
+func (b *Bot) promptMigratedApproval(ctx context.Context, newID int64) {
+	status, _, err := b.db.GetChatApproval(ctx, newID)
 	if err != nil {
-		b.log.Warn("carry chat approval: read", "err", err, "old", oldID)
+		b.log.Warn("read migrated chat approval", "err", err, "chat", newID)
 		return
 	}
-	if !exists {
+	if status != storage.ChatPending {
 		return
 	}
-	info, _, err := b.db.GetChat(ctx, oldID)
+	info, _, err := b.db.GetChat(ctx, newID)
 	if err != nil {
-		b.log.Warn("carry chat approval: read chat info", "err", err, "old", oldID)
+		b.log.Warn("read migrated chat info", "err", err, "chat", newID)
 	}
-	if err := b.db.SetChatApproval(ctx, newID, status); err != nil {
-		b.log.Warn("carry chat approval: write", "err", err, "new", newID)
-		return
-	}
-	b.setApprovalCache(newID, status == storage.ChatApproved)
-	b.delApprovalCache(oldID)
-	if status == storage.ChatPending {
-		// Кнопки старого вопроса указывают на мёртвый oldID — переспрашиваем
-		// с новым. Без владельцев — авто-апрув, как при обычном добавлении;
-		// с владельцами, но без доставки — та же подсказка в чате, что и при
-		// добавлении (иначе мигрировавший pending-чат молча висит инертным).
-		configured, delivered := b.sendOwnerApprovalPrompt(ctx, newID, info,
-			"чат перенесён в новую супергруппу")
-		switch {
-		case !configured:
-			if err := b.db.SetChatApproval(ctx, newID, storage.ChatApproved); err != nil {
-				b.log.Warn("auto-approve migrated chat", "err", err, "chat", newID)
-				return
-			}
-			b.setApprovalCache(newID, true)
-		case !delivered:
-			b.log.Warn("migrated approval prompt undelivered — notifying chat", "chat", newID)
-			b.postOwnerPendingHint(newID, pendingHintAskStart)
-		default:
-			// Как при обычном добавлении: доставленный вопрос не должен
-			// оставлять чат в полной темноте до решения владельца.
-			b.log.Info("migrated approval prompt delivered — posting chat notice", "chat", newID)
-			b.postOwnerPendingHint(newID, pendingHintWaiting)
+	// Кнопки старого вопроса указывают на мёртвый oldID — переспрашиваем
+	// с новым. Без владельцев — авто-апрув, как при обычном добавлении;
+	// с владельцами, но без доставки — та же подсказка в чате, что и при
+	// добавлении (иначе мигрировавший pending-чат молча висит инертным).
+	configured, delivered := b.sendOwnerApprovalPrompt(ctx, newID, info,
+		"чат перенесён в новую супергруппу")
+	switch {
+	case !configured:
+		if err := b.db.SetChatApproval(ctx, newID, storage.ChatApproved); err != nil {
+			b.log.Warn("auto-approve migrated chat", "err", err, "chat", newID)
+			return
 		}
+		b.setApprovalCache(newID, true)
+	case !delivered:
+		b.log.Warn("migrated approval prompt undelivered — notifying chat", "chat", newID)
+		b.postOwnerPendingHint(newID, pendingHintAskStart)
+	default:
+		// Как при обычном добавлении: доставленный вопрос не должен
+		// оставлять чат в полной темноте до решения владельца.
+		b.log.Info("migrated approval prompt delivered — posting chat notice", "chat", newID)
+		b.postOwnerPendingHint(newID, pendingHintWaiting)
 	}
 }

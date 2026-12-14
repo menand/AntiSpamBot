@@ -548,3 +548,50 @@ func TestLegacyFunnelEstimateKeepsHistory(t *testing.T) {
 		t.Fatalf("legacy outcome is no longer estimated: %+v / %v", s, err)
 	}
 }
+
+func TestFunnelOutcomesSeparateJoinsFromPeriodEvents(t *testing.T) {
+	db := openTest(t)
+	ctx := t.Context()
+	midnight := time.Date(2026, 11, 20, 0, 0, 0, 0, StatsLocation)
+	for _, userID := range []int64{2, 3} {
+		if err := db.RecordEvent(ctx, 1, userID, EventJoin, midnight.Add(-time.Minute), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.RecordEvent(ctx, 1, 2, EventJoin, midnight.Add(-time.Second), ""); err != nil {
+		t.Fatal(err)
+	}
+	// These joins predate funnel entries. The rejoin keeps their single pass from being counted twice.
+	if _, err := db.sql.ExecContext(ctx, `DELETE FROM funnel_entries
+		WHERE join_event_id IN (SELECT id FROM events WHERE chat_id = 1 AND user_id = 2 AND kind = 'join')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, userID := range []int64{2, 3} {
+		if err := db.RecordEvent(ctx, 1, userID, EventPass, midnight, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.RecordEvent(ctx, 1, 2, EventJoin, midnight.Add(time.Minute), ""); err != nil {
+		t.Fatal(err)
+	}
+	start := midnight.AddDate(0, 0, -1)
+	end := midnight.AddDate(0, 0, 1)
+	for _, tc := range []struct {
+		name                                     string
+		from, until                              time.Time
+		joined, periodPasses, cohortPasses, open int
+		legacy                                   bool
+	}{
+		{"yesterday", start, midnight, 3, 0, 0, 2, true},
+		{"today", midnight, end, 1, 2, 0, 1, false},
+		{"both days", start, end, 4, 2, 2, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := db.QueryStats(ctx, 1, tc.from, tc.until)
+			if err != nil || s.Joined != tc.joined || s.Passed != tc.periodPasses ||
+				s.Funnel != (FunnelOutcomes{Passed: tc.cohortPasses}) || s.Pending != tc.open || s.LegacyPendingEstimate != tc.legacy {
+				t.Fatalf("unexpected period or cohort counts: %+v / %v", s, err)
+			}
+		})
+	}
+}

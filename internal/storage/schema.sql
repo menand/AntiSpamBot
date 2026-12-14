@@ -245,7 +245,8 @@ CREATE TABLE IF NOT EXISTS spam_verdicts (
     ballots       TEXT NOT NULL,
     outcome       TEXT NOT NULL DEFAULT '',
     fanout_ready  INTEGER NOT NULL DEFAULT 0,
-    ban_reason    TEXT NOT NULL DEFAULT ''
+    ban_reason    TEXT NOT NULL DEFAULT '',
+    retry_not_before INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_spam_verdicts_chat_author ON spam_verdicts(chat_id, author_id);
 
@@ -253,6 +254,7 @@ CREATE TABLE IF NOT EXISTS spam_verdict_targets (
     verdict_id INTEGER NOT NULL REFERENCES spam_verdicts(id) ON DELETE CASCADE,
     chat_id    INTEGER NOT NULL,
     status     INTEGER NOT NULL DEFAULT 0,
+    retry_not_before INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (verdict_id, chat_id)
 );
 

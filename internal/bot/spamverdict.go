@@ -13,6 +13,8 @@ import (
 	"github.com/menand/AntiSpamBot/internal/storage"
 )
 
+const spamVerdictRetryInterval = time.Minute
+
 func (b *Bot) acceptTalliedSpamVerdict(v storage.SpamVote, margin int) {
 	_, _ = b.acceptSpamVerdict(v, func(yes, no int) (bool, string, bool) {
 		spam, decided := voteVerdict(yes, no, margin)
@@ -33,7 +35,7 @@ func (b *Bot) acceptSpamVerdict(v storage.SpamVote, decide func(yes, no int) (bo
 }
 
 func (b *Bot) spamVerdictRetryLoop(ctx context.Context) {
-	ticker := time.NewTicker(time.Minute)
+	ticker := time.NewTicker(spamVerdictRetryInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -72,7 +74,9 @@ func (b *Bot) applySpamVerdict(ctx context.Context, id, chatID, userID int64) {
 
 func (b *Bot) notifyDirectSpamResult(v storage.SpamVote, banned bool, verdictID int64, why string) {
 	if verdictID != 0 {
-		b.applySpamVerdict(b.runCtx, verdictID, v.ChatID, v.AuthorID)
+		if banned {
+			b.applySpamVerdict(b.runCtx, verdictID, v.ChatID, v.AuthorID)
+		}
 		return
 	}
 	targets := b.spamNotifyTargets(b.runCtx)
@@ -122,6 +126,9 @@ func (b *Bot) prepareSpamVerdict(ctx context.Context, id, chatID, userID int64) 
 	}
 
 	if v.Outcome == "" {
+		if serviceable && time.Now().UnixMilli() < v.RetryNotBefore {
+			return v, false
+		}
 		outcome := b.executeAcceptedSpamVerdict(ctx, v, serviceable)
 		if outcome == "" {
 			return v, false
@@ -200,7 +207,7 @@ func (b *Bot) completeSpamVerdict(ctx context.Context, v storage.SpamVerdict) {
 		return
 	}
 	if v.Outcome == storage.SpamUnavailable {
-		b.log.Info("accepted spam verdict closed after chat approval was removed", "id", v.ID, "chat", v.ChatID)
+		b.log.Info("accepted spam verdict canceled", "id", v.ID, "chat", v.ChatID)
 		return
 	}
 	targets := b.spamNotifyTargets(ctx)
@@ -214,11 +221,15 @@ func (b *Bot) executeAcceptedSpamVerdict(ctx context.Context, v storage.SpamVerd
 	if !v.IsSpam {
 		return storage.SpamCleared
 	}
-	if v.BanReason != "" {
-		applied, err := b.permanentChatBan(ctx, v.ChatID, v.AuthorID)
+	if v.BanReason != "" || v.RetryNotBefore != 0 {
+		applied, protected, err := b.spamBanMemberState(ctx, v.ChatID, v.AuthorID)
 		if err != nil {
-			b.log.Warn("check direct spam ban before recovery", "err", err, "id", v.ID)
+			b.log.Warn("check spam ban before recovery", "err", err, "id", v.ID)
+			b.deferSpamVerdict(ctx, v.ID, err)
 			return ""
+		}
+		if protected {
+			return storage.SpamUnavailable
 		}
 		if applied {
 			if err := b.retireSpamBanAdmission(ctx, v.ChatID, v.AuthorID); err != nil {
@@ -228,8 +239,11 @@ func (b *Bot) executeAcceptedSpamVerdict(ctx context.Context, v storage.SpamVerd
 			return storage.SpamBanApplied
 		}
 	}
-	if err := b.banRevoke(ctx, v.ChatID, v.AuthorID); err != nil {
+	if err := b.banRevokeWith(ctx, v.ChatID, v.AuthorID, tgBackoffs, isFloodWait); err != nil {
 		b.log.Warn("accepted spam verdict ban", "err", err, "chat", v.ChatID, "user", v.AuthorID)
+		if b.deferSpamVerdict(ctx, v.ID, err) {
+			return ""
+		}
 		if v.BanReason != "" && definitiveBanRejection(err) {
 			return storage.SpamBanDenied
 		}
@@ -245,14 +259,21 @@ func (b *Bot) executeAcceptedSpamVerdict(ctx context.Context, v storage.SpamVerd
 	return storage.SpamBanApplied
 }
 
-// A resumed attempt may already have received a permanent ban in Telegram.
-func (b *Bot) permanentChatBan(ctx context.Context, chatID, userID int64) (bool, error) {
+// A resumed attempt checks for a completed ban or a newly protected target.
+func (b *Bot) spamBanMemberState(ctx context.Context, chatID, userID int64) (banned, protected bool, err error) {
+	if b.isOwner(userID) {
+		return false, true, nil
+	}
 	member, err := b.api.GetChatMember(ctx, &telego.GetChatMemberParams{ChatID: tu.ID(chatID), UserID: userID})
 	if err != nil {
-		return false, err
+		return false, false, err
+	}
+	status := member.MemberStatus()
+	if status == telego.MemberStatusCreator || status == telego.MemberStatusAdministrator {
+		return false, true, nil
 	}
 	ban, ok := member.(*telego.ChatMemberBanned)
-	return ok && ban.UntilDate == 0, nil
+	return ok && ban.UntilDate == 0, false, nil
 }
 
 func (b *Bot) retireSpamBanAdmission(ctx context.Context, chatID, userID int64) error {
@@ -266,7 +287,34 @@ func (b *Bot) retireSpamBanAdmission(ctx context.Context, chatID, userID int64) 
 func definitiveBanRejection(err error) bool {
 	var apiErr *telegoapi.Error
 	return !errors.Is(err, errBanUnconfirmed) && errors.As(err, &apiErr) &&
-		apiErr.ErrorCode >= 400 && apiErr.ErrorCode < 500 && apiErr.ErrorCode != 408
+		apiErr.ErrorCode >= 400 && apiErr.ErrorCode < 500 && apiErr.ErrorCode != 408 && apiErr.ErrorCode != 429
+}
+
+func isFloodWait(err error) bool {
+	var apiErr *telegoapi.Error
+	return errors.As(err, &apiErr) && apiErr.ErrorCode == 429
+}
+
+func spamBanRetryAt(err error) (time.Time, bool) {
+	if !isFloodWait(err) {
+		return time.Time{}, false
+	}
+	delay, ok := retryAfterDelay(err)
+	if !ok {
+		delay = spamVerdictRetryInterval
+	}
+	return time.Now().Add(delay), true
+}
+
+func (b *Bot) deferSpamVerdict(ctx context.Context, id int64, cause error) bool {
+	retryAt, ok := spamBanRetryAt(cause)
+	if !ok {
+		return false
+	}
+	if err := b.db.DeferSpamVerdict(ctx, id, retryAt); err != nil {
+		b.log.Warn("save spam ban retry", "err", err, "id", id)
+	}
+	return true
 }
 
 func (b *Bot) finishSpamVoteMessage(ctx context.Context, v storage.SpamVerdict) {
@@ -289,5 +337,90 @@ func (b *Bot) finishSpamVoteMessage(ctx context.Context, v storage.SpamVerdict) 
 	}
 	if err := b.deleteMessage(ctx, v.ChatID, v.BotMsgID); err != nil {
 		b.log.Debug("delete resolved spam vote message", "err", err, "chat", v.ChatID)
+	}
+}
+
+// executeSpamBan исполняет «спам»-полвердикта: локальный перманентный бан
+// с чисткой сообщений, гашение активных проверок цели, событие spamban,
+// запись в глобальную базу спамеров. Путь прямого админского репорта.
+// reason — причина события
+// (vote:<ids> / "vote:"), why — человекочитаемое объяснение для лога.
+// ID решения возвращается после подтверждённого бана или постановки повтора.
+func (b *Bot) executeSpamBan(v storage.SpamVote, reason, why string) (banned bool, verdictID int64) {
+	unlock, err := b.rights.lock(b.runCtx, v.ChatID, v.AuthorID, false)
+	if err != nil {
+		return false, 0
+	}
+	defer unlock()
+	id, err := b.db.BeginDirectSpamDecision(b.runCtx, v, why, reason)
+	if err != nil {
+		b.log.Warn("save direct spam decision", "err", err, "chat", v.ChatID, "user", v.AuthorID)
+		return false, 0
+	}
+	if err := b.banRevokeWith(b.runCtx, v.ChatID, v.AuthorID, tgBackoffs, isFloodWait); err != nil {
+		// Бан не прошёл (обычно нет прав): юзер остаётся в чате, поэтому
+		// событие spamban не пишем, его приветствие и активные проверки
+		// НЕ трогаем — капча/ожидание ответа продолжают жить, иначе
+		// провал бана оставил бы его в капча-мьюте навсегда без шанса
+		// на восстановление (pending-строки уже не спасти).
+		b.log.Warn("spam ban", "err", err, "chat", v.ChatID, "user", v.AuthorID)
+		if b.deferSpamVerdict(b.runCtx, id, err) {
+			return false, id
+		}
+		if definitiveBanRejection(err) {
+			if err := b.db.CancelSpamVerdict(b.runCtx, id); err != nil {
+				b.log.Warn("close refused direct spam verdict", "err", err, "id", id)
+			}
+		}
+	} else {
+		banned = true
+		verdict := storage.SpamVerdict{ID: id, SpamVote: v, IsSpam: true, Why: why}
+		if saved, err := b.db.RecordSpamOutcome(b.runCtx, verdict, storage.SpamBanApplied, time.Now(), reason); err != nil || !saved {
+			b.log.Warn("record direct spam outcome", "err", err, "chat", v.ChatID, "user", v.AuthorID)
+		} else {
+			verdictID = id
+		}
+		if verdictID == 0 {
+			b.cleanUpAppliedSpamBan(v)
+		}
+	}
+	if verdictID == 0 {
+		b.deleteSpamTarget(v)
+	}
+	b.log.Info("spam verdict: ban", "chat", v.ChatID, "user", v.AuthorID,
+		"banned", banned, "why", why)
+	return banned, verdictID
+}
+
+func (b *Bot) cleanUpAppliedSpamBan(v storage.SpamVote) {
+	b.supersedePunishment(b.runCtx, v.ChatID, v.AuthorID)
+	// Revoke уже стёр все сообщения автора, включая наблюдаемый ответ
+	// на приветствие. Метка «бот» ставится сразу после бана: окно до
+	// пробы минимизировано, хотя и не закрыто атомарно (метка — отдельный
+	// UPDATE после успешного API-вызова).
+	b.markReplyWatchesDeletedByUser(v.ChatID, v.AuthorID, replyWatchDeletedBySpam)
+	// Сам спам-бан завершает вход. Таймеры больше не исполняют проверку.
+	b.cancelCaptchaSilent(v.ChatID, v.AuthorID)
+	b.cancelReplyWait(v.ChatID, v.AuthorID)
+	// Приветствие бота для этого юзера revoke не трогает — сносим сами.
+	if msgID, ok, err := b.db.TakeGreetingMsg(b.runCtx, v.ChatID, v.AuthorID); err == nil && ok {
+		if err := b.deleteMessage(b.runCtx, v.ChatID, msgID); err != nil {
+			b.log.Debug("delete greeting of banned user", "err", err, "chat", v.ChatID)
+		}
+	}
+}
+
+func (b *Bot) deleteSpamTarget(v storage.SpamVote) {
+	// revoke обычно уже стёр сообщение; ручное удаление — страховка на
+	// случай неудавшегося бана (нет прав), поэтому ошибку глушим тихо.
+	// У профильной плашки целевого сообщения нет (TargetMsgID == 0).
+	// Успешное удаление здесь — тоже действие бота: без метки проба
+	// приписала бы его юзеру (banRevoke выше не прошёл, mark-by-user не лёг).
+	if v.TargetMsgID != 0 {
+		if err := b.deleteMessage(b.runCtx, v.ChatID, v.TargetMsgID); err != nil {
+			b.log.Debug("delete spam target (already gone?)", "err", err, "chat", v.ChatID)
+		} else {
+			b.markReplyWatchDeletedByMessage(v.ChatID, v.TargetMsgID, replyWatchDeletedBySpam)
+		}
 	}
 }

@@ -91,9 +91,11 @@ func (b *Bot) restoreCaptchaCheckpoint(ctx context.Context, snapshot storage.Pen
 	if err != nil || !found || row != snapshot {
 		return err
 	}
-	allowed, err := b.chatServiceableChecked(ctx, chatID)
-	if err != nil || !allowed {
-		return err
+	if !row.Suspended || row.Stage != 0 {
+		allowed, err := b.chatServiceableChecked(ctx, chatID)
+		if err != nil || !allowed {
+			return err
+		}
 	}
 	if _, pending, err := b.db.GetManualMute(ctx, chatID, userID); err != nil || pending {
 		return err
@@ -101,11 +103,11 @@ func (b *Bot) restoreCaptchaCheckpoint(ctx context.Context, snapshot storage.Pen
 	if _, pending, err := b.db.GetPunishment(ctx, chatID, userID); err != nil || pending {
 		return err
 	}
-	if row.Preparing() {
-		return b.restoreCaptchaPreparation(ctx, row)
-	}
 	if row.Suspended {
 		return b.finishSuspendedCaptcha(ctx, row)
+	}
+	if row.Preparing() {
+		return b.restoreCaptchaPreparation(ctx, row)
 	}
 	return nil
 }
@@ -119,6 +121,9 @@ func (b *Bot) finishSuspendedCaptcha(ctx context.Context, row storage.PendingRow
 		return err
 	}
 	kind := storage.EventAbort
+	if row.Stage == 0 {
+		kind = storage.EventPass
+	}
 	if member.MemberStatus() == telego.MemberStatusLeft || member.MemberStatus() == telego.MemberStatusBanned {
 		kind = storage.EventLeft
 	}

@@ -492,7 +492,7 @@ func TestPromotionReleasesQuarantine(t *testing.T) {
 // TestTrustCommandReleasesQuarantine — /trust админа на карантинного юзера
 // (реплаем) снимает карантин и подтверждает; повторный вызов без активного
 // карантина честно отвечает «нет активного карантина». Наказания и защита
-// целей — это общий mod-код (покрыт в flow2_test).
+// целей — это общий mod-код (покрыт в moderationflow_test).
 func TestTrustCommandReleasesQuarantine(t *testing.T) {
 	ctx := context.Background()
 	b, db, fc := newFlowBot(t)

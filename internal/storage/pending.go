@@ -53,6 +53,20 @@ func (d *DB) BeginCaptchaPreparation(ctx context.Context, p PendingRow, joinedAt
 	return tx.Commit()
 }
 
+// PrepareNextCaptcha сохраняет недоставленную стадию до удаления старой карточки.
+// Срок уже применённого ограничения остаётся прежним.
+func (d *DB) PrepareNextCaptcha(ctx context.Context, next PendingRow, msgID, ephID int) (bool, error) {
+	result, err := d.sql.ExecContext(ctx, `
+  UPDATE pending_captchas SET message_id = 0, ephemeral_msg_id = 0, correct_idx = 0, generation = ?, stage = ?
+  WHERE chat_id = ? AND user_id = ? AND message_id = ? AND ephemeral_msg_id = ? AND suspended = 0
+ `, next.Generation, next.Stage, next.ChatID, next.UserID, msgID, ephID)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
 // ActivatePreparedCaptcha подтверждает отправку только для того же намерения.
 func (d *DB) ActivatePreparedCaptcha(ctx context.Context, p PendingRow) (bool, error) {
 	result, err := d.sql.ExecContext(ctx, `
@@ -207,7 +221,7 @@ func (d *DB) PutPendingReply(ctx context.Context, r PendingReply) error {
 
 // BindPendingReplyGreeting привязывает якорь к стадии ожидания и
 // одновременно обновляет ссылку для будущей очистки приветствия.
-func (d *DB) BindPendingReplyGreeting(ctx context.Context, chatID, userID int64, stage, msgID int) (bool, error) {
+func (d *DB) BindPendingReplyGreeting(ctx context.Context, chatID, userID int64, stage, msgID int, expires time.Time) (bool, error) {
 	if msgID <= 0 {
 		return false, nil
 	}
@@ -217,9 +231,9 @@ func (d *DB) BindPendingReplyGreeting(ctx context.Context, chatID, userID int64,
 	}
 	defer tx.Rollback() //nolint:errcheck
 	res, err := tx.ExecContext(ctx, `
-		UPDATE pending_replies SET greeting_msg_id = ?, welcome_claimed = 0
+		UPDATE pending_replies SET greeting_msg_id = ?, welcome_claimed = 0, expires_at = ?
 		WHERE chat_id = ? AND user_id = ? AND stage = ? AND suspended = 0 AND greeting_msg_id = 0
-	`, msgID, chatID, userID, stage)
+	`, msgID, expires.Unix(), chatID, userID, stage)
 	if err != nil {
 		return false, err
 	}

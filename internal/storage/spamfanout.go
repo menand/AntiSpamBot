@@ -19,6 +19,8 @@ const (
 type CrossBanTarget struct {
 	ChatID int64
 	Status CrossBanStatus
+	// RetryNotBefore is a Unix millisecond timestamp. Zero means no delay.
+	RetryNotBefore int64
 }
 
 func (d *DB) InitSpamFanout(ctx context.Context, verdictID int64, chats []int64) error {
@@ -44,7 +46,7 @@ func (d *DB) InitSpamFanout(ctx context.Context, verdictID int64, chats []int64)
 }
 
 func (d *DB) CrossBanTargets(ctx context.Context, verdictID int64) ([]CrossBanTarget, error) {
-	rows, err := d.sql.QueryContext(ctx, `SELECT chat_id, status FROM spam_verdict_targets WHERE verdict_id = ? ORDER BY chat_id`, verdictID)
+	rows, err := d.sql.QueryContext(ctx, `SELECT chat_id, status, retry_not_before FROM spam_verdict_targets WHERE verdict_id = ? ORDER BY chat_id`, verdictID)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +54,7 @@ func (d *DB) CrossBanTargets(ctx context.Context, verdictID int64) ([]CrossBanTa
 	var targets []CrossBanTarget
 	for rows.Next() {
 		var target CrossBanTarget
-		if err := rows.Scan(&target.ChatID, &target.Status); err != nil {
+		if err := rows.Scan(&target.ChatID, &target.Status, &target.RetryNotBefore); err != nil {
 			return nil, err
 		}
 		targets = append(targets, target)
@@ -61,12 +63,24 @@ func (d *DB) CrossBanTargets(ctx context.Context, verdictID int64) ([]CrossBanTa
 }
 
 func (d *DB) CrossBanStatus(ctx context.Context, verdictID, chatID int64) (CrossBanStatus, bool, error) {
-	var status CrossBanStatus
-	err := d.sql.QueryRowContext(ctx, `SELECT status FROM spam_verdict_targets WHERE verdict_id = ? AND chat_id = ?`, verdictID, chatID).Scan(&status)
+	target, found, err := d.CrossBanTarget(ctx, verdictID, chatID)
+	return target.Status, found, err
+}
+
+func (d *DB) CrossBanTarget(ctx context.Context, verdictID, chatID int64) (CrossBanTarget, bool, error) {
+	target := CrossBanTarget{ChatID: chatID}
+	err := d.sql.QueryRowContext(ctx, `SELECT status, retry_not_before FROM spam_verdict_targets WHERE verdict_id = ? AND chat_id = ?`, verdictID, chatID).
+		Scan(&target.Status, &target.RetryNotBefore)
 	if errors.Is(err, sql.ErrNoRows) {
-		return status, false, nil
+		return CrossBanTarget{}, false, nil
 	}
-	return status, err == nil, err
+	return target, err == nil, err
+}
+
+func (d *DB) DeferCrossBan(ctx context.Context, verdictID, chatID int64, until time.Time) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE spam_verdict_targets SET retry_not_before = max(retry_not_before, ?)
+		WHERE verdict_id = ? AND chat_id = ? AND status < ?`, until.UnixMilli(), verdictID, chatID, CrossBanSkipped)
+	return err
 }
 
 func (d *DB) StartCrossBan(ctx context.Context, verdictID, chatID int64) (bool, error) {
@@ -85,7 +99,7 @@ func (d *DB) FinishCrossBan(ctx context.Context, v SpamVerdict, chatID int64, st
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	r, err := tx.ExecContext(ctx, `UPDATE spam_verdict_targets SET status = ? WHERE verdict_id = ? AND chat_id = ? AND status < ?`,
+	r, err := tx.ExecContext(ctx, `UPDATE spam_verdict_targets SET status = ?, retry_not_before = 0 WHERE verdict_id = ? AND chat_id = ? AND status < ?`,
 		status, v.ID, chatID, CrossBanSkipped)
 	if err != nil {
 		return err

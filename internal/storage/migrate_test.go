@@ -8,6 +8,98 @@ import (
 	"time"
 )
 
+func TestMigrateChatPassClosesOnlySourceJoin(t *testing.T) {
+	ctx := t.Context()
+	db := openTest(t)
+	const oldID, newID, userID = -5000, -100005, 7
+	now := time.Now().Truncate(time.Second)
+	for _, id := range []int64{oldID, newID} {
+		at := now.Add(-time.Minute)
+		if id == oldID {
+			at = now.Add(-2 * time.Minute)
+		}
+		if err := db.RecordEvent(ctx, id, userID, EventJoin, at, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.PutPendingReply(ctx, PendingReply{
+			ChatID: id, UserID: userID, ExpiresAt: now.Add(time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.MigrateChat(ctx, oldID, newID); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := db.QueryStats(ctx, newID, now.Add(-time.Minute), now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Joined != 1 || stats.Funnel.Passed != 0 || stats.Pending != 1 {
+		t.Fatalf("new join should still be pending: %+v", stats)
+	}
+}
+
+func TestMigrateChatRollsBackApprovalAndRetries(t *testing.T) {
+	ctx := t.Context()
+	db := openTest(t)
+	const oldID, newID, userID = -5000, -100005, 7
+	now := time.Now().Truncate(time.Second)
+	if err := db.SetChatApproval(ctx, oldID, ChatApproved); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetChatApproval(ctx, newID, ChatPending); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetChatBotAddedAtIfEmpty(ctx, oldID, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordEvent(ctx, oldID, userID, EventJoin, now, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutPendingReply(ctx, PendingReply{
+		ChatID: oldID, UserID: userID, ExpiresAt: now.Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.ExecContext(ctx, `CREATE TRIGGER stop_move BEFORE UPDATE OF chat_id ON events
+		BEGIN SELECT RAISE(ABORT, 'test migration'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MigrateChat(ctx, oldID, newID); err == nil {
+		t.Fatal("migration with trigger succeeded")
+	}
+	if status, _, err := db.GetChatApproval(ctx, newID); err != nil || status != ChatPending {
+		t.Fatalf("destination approval after rollback = %q, err=%v", status, err)
+	}
+	if status, _, err := db.GetChatApproval(ctx, oldID); err != nil || status != ChatApproved {
+		t.Fatalf("source approval after rollback = %q, err=%v", status, err)
+	}
+	if _, exists, err := db.GetChatBotAddedAt(ctx, newID); err != nil || exists {
+		t.Fatalf("destination date committed despite rollback: exists=%v err=%v", exists, err)
+	}
+	if _, err := db.sql.ExecContext(ctx, `DROP TRIGGER stop_move`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := db.MigrateChat(ctx, oldID, newID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status, _, err := db.GetChatApproval(ctx, newID); err != nil || status != ChatApproved {
+		t.Fatalf("destination approval after retry = %q, err=%v", status, err)
+	}
+	if _, exists, err := db.GetChatApproval(ctx, oldID); err != nil || exists {
+		t.Fatalf("source approval after retry: exists=%v err=%v", exists, err)
+	}
+	if at, exists, err := db.GetChatBotAddedAt(ctx, newID); err != nil || !exists || !at.Equal(now) {
+		t.Fatalf("destination date after retry = %v, exists=%v err=%v", at, exists, err)
+	}
+	stats, err := db.QueryStats(ctx, newID, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil || stats.Joined != 1 || stats.Passed != 1 {
+		t.Fatalf("destination stats after retry = %+v, err=%v", stats, err)
+	}
+}
+
 func TestMigrateChat_FreshNewSide(t *testing.T) {
 	ctx := context.Background()
 	db := openTest(t)

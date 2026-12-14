@@ -24,7 +24,7 @@ func (b *Bot) newCaptchaPreparation(ctx context.Context, chatID, userID int64, t
 	deadline := captchaRestrictionDeadline(time.Now(), b.cfg.CaptchaDelay, b.effectiveStageInterval(settings))
 	row := storage.PendingRow{
 		ChatID: chatID, UserID: userID, ThreadID: threadID,
-		Generation: rand.Text(), RestrictUntil: deadline.Unix(), ExpiresAt: deadline,
+		Stage: 1, Generation: rand.Text(), RestrictUntil: deadline.Unix(), ExpiresAt: deadline,
 	}
 	return row, b.db.BeginCaptchaPreparation(ctx, row, time.Now())
 }
@@ -33,7 +33,7 @@ func (b *Bot) newCaptchaPreparation(ctx context.Context, chatID, userID int64, t
 // сообщение могло уже уйти, поэтому не перевыпускаем его и не армируем таймер.
 func (b *Bot) restoreCaptchaPreparation(ctx context.Context, row storage.PendingRow) error {
 	kind := storage.EventAbort
-	if row.RestrictUntil > time.Now().Unix() {
+	if row.RestrictUntil == 0 || row.RestrictUntil > time.Now().Unix() {
 		member, err := b.api.GetChatMember(ctx, &telego.GetChatMemberParams{
 			ChatID: tu.ID(row.ChatID), UserID: row.UserID,
 		})

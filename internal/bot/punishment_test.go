@@ -118,9 +118,8 @@ func TestManualKickWithGlobalSpamFlag(t *testing.T) {
 				fc.respSeq["getChatMember"] = []string{defaultChatMember(&telegoapi.RequestData{BodyRaw: []byte(fmt.Sprintf(`{"user_id":%d}`, testBotID))}), banned(0)}
 			}
 			if scenario == "status unavailable" {
-				fc.errWhen = func(method string, data *telegoapi.RequestData) bool {
-					return method == "getChatMember" && strings.Contains(string(data.BodyRaw), fmt.Sprintf(`"user_id":%d`, testUserID))
-				}
+				// The command's target guard succeeds before the kick's own status lookup fails.
+				fc.errSeq["getChatMember"] = []*telegoapi.Error{nil, nil, {ErrorCode: 429}}
 			}
 			recovering := scenario == "recover temporary ban" || scenario == "preserve newer ban"
 			if recovering {

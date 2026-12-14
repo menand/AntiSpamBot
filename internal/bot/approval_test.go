@@ -123,12 +123,14 @@ func TestChatApprovedAndServiceable(t *testing.T) {
 }
 
 func TestCarryApprovalOnMigrate(t *testing.T) {
-	b := approvalTestBot(t) // OWNER_IDS не настроены (len == 0)
+	b, _, _ := newFlowBot(t) // OWNER_IDS не настроены (len == 0)
 
 	// approved → переносится как есть, кэш старого id чистится.
 	_ = b.db.SetChatApproval(b.runCtx, 1, storage.ChatApproved)
 	b.setApprovalCache(1, true)
-	b.carryApprovalOnMigrate(b.runCtx, 1, 2)
+	if err := b.migrateChatState(1, 2); err != nil {
+		t.Fatal(err)
+	}
 	if got, exists, _ := b.db.GetChatApproval(b.runCtx, 2); !exists || got != storage.ChatApproved {
 		t.Fatalf("migrated approved chat = (%q, %v), want (approved, true)", got, exists)
 	}
@@ -142,13 +144,17 @@ func TestCarryApprovalOnMigrate(t *testing.T) {
 	// pending без владельцев → авто-апрув на новом id (иначе чат завис бы
 	// инертным навсегда, а старые кнопки указывали бы на мёртвый id).
 	_ = b.db.SetChatApproval(b.runCtx, 3, storage.ChatPending)
-	b.carryApprovalOnMigrate(b.runCtx, 3, 4)
+	if err := b.migrateChatState(3, 4); err != nil {
+		t.Fatal(err)
+	}
 	if got, exists, _ := b.db.GetChatApproval(b.runCtx, 4); !exists || got != storage.ChatApproved {
 		t.Fatalf("migrated pending chat (no owners) = (%q, %v), want (approved, true)", got, exists)
 	}
 
 	// Незарегистрированный старый чат — новый не трогается.
-	b.carryApprovalOnMigrate(b.runCtx, 99, 5)
+	if err := b.migrateChatState(99, 5); err != nil {
+		t.Fatal(err)
+	}
 	if _, exists, _ := b.db.GetChatApproval(b.runCtx, 5); exists {
 		t.Fatal("carry from unknown chat must not create a new row")
 	}

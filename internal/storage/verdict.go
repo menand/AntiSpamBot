@@ -18,6 +18,8 @@ type SpamVerdict struct {
 	Outcome     SpamOutcome
 	FanoutReady bool
 	BanReason   string
+	// RetryNotBefore is a Unix millisecond timestamp. Zero means no delay.
+	RetryNotBefore int64
 }
 
 type SpamOutcome string
@@ -29,7 +31,7 @@ const (
 	SpamUnavailable SpamOutcome = "unavailable"
 )
 
-const spamVerdictColumns = "id, " + spamVoteColumns + ", is_spam, why, ballots, outcome, fanout_ready, ban_reason"
+const spamVerdictColumns = "id, " + spamVoteColumns + ", is_spam, why, ballots, outcome, fanout_ready, ban_reason, retry_not_before"
 
 // AcceptSpamVerdict freezes the vote and its ballots before any Telegram
 // request. The decision function uses the exact ballot set in the transaction.
@@ -101,7 +103,7 @@ func scanSpamVerdict(row interface{ Scan(...any) error }) (SpamVerdict, error) {
 	var payload string
 	var created int64
 	err := row.Scan(&v.ID, &v.ChatID, &v.BotMsgID, &v.TargetMsgID, &v.AuthorID,
-		&v.InitiatorID, &v.Prob, &created, &v.IsSpam, &v.Why, &payload, &v.Outcome, &v.FanoutReady, &v.BanReason)
+		&v.InitiatorID, &v.Prob, &created, &v.IsSpam, &v.Why, &payload, &v.Outcome, &v.FanoutReady, &v.BanReason, &v.RetryNotBefore)
 	if err != nil {
 		return v, err
 	}
@@ -172,6 +174,12 @@ func recordLocalSpamBan(ctx context.Context, tx *sql.Tx, v SpamVerdict, at time.
 
 func (d *DB) CancelSpamVerdict(ctx context.Context, id int64) error {
 	_, err := d.sql.ExecContext(ctx, `DELETE FROM spam_verdicts WHERE id = ?`, id)
+	return err
+}
+
+func (d *DB) DeferSpamVerdict(ctx context.Context, id int64, until time.Time) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE spam_verdicts SET retry_not_before = max(retry_not_before, ?)
+		WHERE id = ? AND outcome = ''`, until.UnixMilli(), id)
 	return err
 }
 

@@ -64,7 +64,16 @@ func TestChatCleanupCancelsPreparingCaptcha(t *testing.T) {
 			b.store.BeginKickoff(testChatID, testUserID)
 			generation := b.store.KickoffContext(testChatID, testUserID)
 			if migrate {
-				b.releaseMigratedCaptchas(testChatID, migratedNewID)
+				fc.resp["getChatMember"] = migratedCaptchaMember
+				fc.resp["getChat"] = `{"permissions":{"can_send_messages":true}}`
+				if err := db.PutPending(b.runCtx, storage.PendingRow{
+					ChatID: testChatID, UserID: testUserID, ExpiresAt: time.Now().Add(time.Minute),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.migrateChatState(testChatID, migratedNewID); err != nil {
+					t.Fatal(err)
+				}
 				if fc.callCount("restrictChatMember") != 1 {
 					t.Fatal("preparing captcha must be released in the new chat")
 				}
@@ -98,7 +107,7 @@ func TestReplyAnchorCompletionPreservesReplacement(t *testing.T) {
 	b, _, _ := newFlowBot(t)
 	old := b.replies.Put(testChatID, testUserID, time.Now().Add(time.Hour), 0, 1, 10)
 	live := b.replies.Put(testChatID, testUserID, time.Now().Add(time.Hour), 0, 1, 20)
-	if b.bindReplyGreeting(b.runCtx, old, 99) || b.cancelReplyWaitIf(testChatID, testUserID, old) {
+	if b.bindReplyGreeting(b.runCtx, old, 99, time.Minute) || b.cancelReplyWaitIf(testChatID, testUserID, old) {
 		t.Fatal("old greeting completion changed the replacement wait")
 	}
 	if got, ok := b.replies.Get(testChatID, testUserID); !ok || got != live || b.replies.MatchGreeting(testChatID, testUserID, 20) != live {

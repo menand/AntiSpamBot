@@ -240,7 +240,11 @@ func (b *Bot) modPrologue(ctx *th.Context, message telego.Message) (int64, bool)
 	}
 	// Бот должен иметь право «Блокировка пользователей» — иначе модерация
 	// не работает (кик/бан/мьют требуют restrict). Проверяем ДО всего остального.
-	if !b.botCanRestrict(ctx, chatID) {
+	canRestrict, verified := b.botCanRestrict(ctx, chatID)
+	if !verified {
+		return 0, false
+	}
+	if !canRestrict {
 		b.refuseAndDelete(ctx, message, "⚠️ У бота нет права «Блокировка пользователей» — модерация недоступна. Выдай админку с нужными тумблерами.")
 		return 0, false
 	}
@@ -261,19 +265,9 @@ func (b *Bot) modPrologue(ctx *th.Context, message telego.Message) (int64, bool)
 	if b.isOwner(message.From.ID) {
 		return chatID, true
 	}
-	// Админство проверяем ЖИВО, мимо кэш-негатива: в чатах, где бот сам не
-	// админ, Telegram chat_member-события не доставляет, и свежепроизведённый
-	// админ сидел бы в негативном кэше все 10 минут TTL — а наказывать по
-	// устаревшему «не админ» нельзя. Ошибка живой проверки: команду разрешаем
-	// по кэшу (сетевой шторм не должен обезоруживать настоящего админа), но
-	// наказание допустимо только по свежему подтверждённому «не админ».
+	// И исполнение команды, и наказание требуют свежего подтверждения роли.
 	isAdmin, sure := b.isChatAdminFresh(ctx, chatID, message.From.ID)
 	if !sure {
-		if b.isChatAdminCached(ctx, chatID, message.From.ID) {
-			return chatID, true
-		}
-		// На ошибке getChatMember молча игнорируем — настоящий админ повторит
-		// команду.
 		return 0, false
 	}
 	if !isAdmin {
@@ -420,7 +414,12 @@ func (b *Bot) guardModTarget(ctx *th.Context, message telego.Message, targetID i
 		b.replyTo(ctx, message, "Это не участник чата — наказать не получится.")
 		return false
 	}
-	if b.canManageChat(ctx, targetID, message.Chat.ID) {
+	admin, verified := b.chatManager(ctx, targetID, message.Chat.ID)
+	if !verified {
+		b.replyTo(ctx, message, "Не удалось проверить роль участника. Попробуйте позже.")
+		return false
+	}
+	if admin {
 		b.replyTo(ctx, message, "Это админ — не трону.")
 		return false
 	}

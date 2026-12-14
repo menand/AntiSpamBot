@@ -1,4 +1,4 @@
-.PHONY: build run test vet lint vuln tidy docker-up docker-down docker-logs clean
+.PHONY: build run test test-live vet lint vuln tidy docker-up docker-down docker-logs clean
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
@@ -16,7 +16,10 @@ run:
 	go run $(JSON_TAGS) ./cmd/bot
 
 test:
-	go test $(JSON_TAGS) -race ./...
+	go test $(JSON_TAGS) -race -count=1 -skip '^TestLive' ./...
+
+test-live:
+	go test $(JSON_TAGS) -race -count=1 -run '^TestLive' ./...
 
 vet:
 	go vet $(JSON_TAGS) ./...

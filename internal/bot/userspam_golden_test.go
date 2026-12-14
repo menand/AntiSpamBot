@@ -53,7 +53,7 @@ func TestSpamReportGoldenOwner(t *testing.T) {
 	b, db, fc := newFlowBot(t)
 	serviceableChat(t, b, db, testChatID)
 	b.cfg.OwnerIDs = map[int64]struct{}{9: {}}
-	// guardModTarget: canManageChat -> isChatAdminFresh для цели (777)
+	// guardModTarget: свежий статус цели (777).
 	fc.respSeq["getChatMember"] = []string{
 		`{"status":"member","user":{"id":777,"is_bot":false,"first_name":"Спамер"}}`,
 	}
@@ -65,17 +65,13 @@ func TestSpamReportGoldenOwner(t *testing.T) {
 }
 
 // TestSpamReportGoldenAdmin — то же для админа чата: живая проверка
-// getChatMember мимо кэша. Фейк отвечает «администратор» только за юзера 9:
-// запрос про цель (777) падает ошибкой, чтобы гард цели не счёл её админом.
+// getChatMember мимо кэша. Фейк подтверждает обе роли.
 func TestSpamReportGoldenAdmin(t *testing.T) {
 	b, db, fc := newFlowBot(t)
 	serviceableChat(t, b, db, testChatID)
-	fc.resp["getChatMember"] = goldenAdminJSON
-	fc.errWhen = func(method string, data *telegoapi.RequestData) bool {
-		if method != "getChatMember" || data == nil {
-			return false
-		}
-		return strings.Contains(string(data.BodyRaw), "777")
+	fc.respSeq["getChatMember"] = []string{
+		goldenAdminJSON,
+		`{"status":"member","user":{"id":777,"is_bot":false,"first_name":"Цель"}}`,
 	}
 
 	if err := b.handleSpamCommand(nil, reportCommand(9, &telego.User{ID: 777, FirstName: "Спамер"})); err != nil {
@@ -84,20 +80,20 @@ func TestSpamReportGoldenAdmin(t *testing.T) {
 	assertGoldenBanned(t, b, db, fc)
 }
 
-// TestSpamReportGoldenFallbackNeedsCache — ошибка getChatMember при пустом
-// кэше НЕ дарит золотой голос: не-админ уходит в обычный путь (отказ по
-// доверию, без бана). Единственная ветка, где не-золотой мог бы получить
-// мгновенный бан.
-func TestSpamReportGoldenFallbackNeedsCache(t *testing.T) {
+// TestSpamReportGoldenRequiresLiveRole checks the report with a cached admin
+// and a cached bot admin role, even though the live lookup fails.
+func TestSpamReportGoldenRequiresLiveRole(t *testing.T) {
 	b, db, fc := newFlowBot(t)
 	serviceableChat(t, b, db, testChatID)
-	fc.err["getChatMember"] = &telegoapi.Error{ErrorCode: 429, Description: "Too Many Requests"}
+	b.cacheAdmin(testChatID, 9, true)
+	b.cacheAdmin(testChatID, testBotID, true)
+	fc.errSeq["getChatMember"] = []*telegoapi.Error{{ErrorCode: 429, Description: "Too Many Requests"}, nil}
 
 	if err := b.handleSpamCommand(nil, reportCommand(9, &telego.User{ID: 777, FirstName: "Цель"})); err != nil {
 		t.Fatal(err)
 	}
 	if n := fc.callCount("banChatMember"); n != 0 {
-		t.Fatalf("failed live check with empty cache must not grant golden voice (banChatMember=%d)", n)
+		t.Fatalf("failed live check must not grant golden voice (banChatMember=%d)", n)
 	}
 	got := strings.Join(fc.callBodies("sendMessage"), "\n")
 	if !strings.Contains(got, "историей сообщений") {

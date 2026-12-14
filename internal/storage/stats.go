@@ -138,18 +138,23 @@ func (d *DB) IncMessage(ctx context.Context, chatID int64, when time.Time, newco
 	return nil
 }
 
+type FunnelOutcomes struct {
+	Passed, Kicked, Banned, Left, Aborted int
+}
+
 type Stats struct {
 	Joined                int
 	Passed                int
-	Kicked                int  // воронка капчи: БЕЗ командных киков (mod:<id>)
-	Banned                int  // воронка капчи: БЕЗ командных банов (mod:<id>)
-	ModKicked             int  // /kick командой админа — вне воронки, см. renderStats
-	ModBanned             int  // /ban командой админа — аналогично
-	SpamBanned            int  // баны ИИ-антиспама; отдельно от воронки капчи
-	Left                  int  // вышли сами посреди капчи (ни пасс, ни кик)
-	Aborted               int  // капча сорвалась по вине инфраструктуры (не «вышли сами»)
-	Pending               int  // входы окна, открытые на его исключительную верхнюю границу
-	LegacyPendingEstimate bool // часть входов сопоставлена по истории событий
+	Kicked                int            // кики за период, кроме /kick
+	Banned                int            // баны за период, кроме /ban и спам-банов
+	ModKicked             int            // /kick командой админа за период
+	ModBanned             int            // /ban командой админа за период
+	SpamBanned            int            // спам-баны за период
+	Left                  int            // вышли сами посреди капчи (ни пасс, ни кик)
+	Aborted               int            // капча сорвалась по вине инфраструктуры (не «вышли сами»)
+	Funnel                FunnelOutcomes // исходы входов окна до его исключительной верхней границы
+	Pending               int            // входы окна, открытые на его исключительную верхнюю границу
+	LegacyPendingEstimate bool           // часть входов сопоставлена по истории событий
 	MsgNewcomer           int
 	MsgOldtimer           int
 	PeriodFrom            time.Time
@@ -175,13 +180,14 @@ func (d *DB) ChatEarliestEventAt(ctx context.Context, chatID int64) (time.Time, 
 
 func (d *DB) QueryStats(ctx context.Context, chatID int64, from, until time.Time) (Stats, error) {
 	s := Stats{PeriodFrom: from, PeriodUntil: until}
+	// Счётчики событий и когорты должны видеть один и тот же набор входов.
+	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return s, fmt.Errorf("begin stats snapshot: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
 
-	// Командные события (/kick|/ban, reason = mod:<id>) считаются в
-	// ModKicked/ModBanned и из воронки Kicked/Banned исключены: блок в
-	// renderStats делит их на «Новых участников», и бан старожила командой
-	// рендерился как «Забанены: N (100%)» у новичков. Списки юзеров
-	// (TopFailers/EventUsers) причины не фильтруют — там видно всё.
-	rows, err := d.sql.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT kind, COUNT(*),
 		       COALESCE(SUM(CASE WHEN reason LIKE 'mod:%' THEN 1 ELSE 0 END), 0)
 		FROM events
@@ -222,21 +228,28 @@ func (d *DB) QueryStats(ctx context.Context, chatID int64, from, until time.Time
 		return s, fmt.Errorf("events rows: %w", err)
 	}
 
-	// Legacy rows have no explicit entry. Bound the best-effort match to
-	// this user and this join, counting each entry at most once.
-	err = d.sql.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(CASE
-			WHEN f.join_event_id IS NOT NULL THEN f.closed_at IS NULL OR f.closed_at >= ?3
-			ELSE NOT EXISTS (
-				SELECT 1 FROM events e
-				WHERE e.chat_id = j.chat_id AND e.user_id = j.user_id AND e.at < ?3
-				  AND (e.at, e.id) > (j.at, j.id)
-				  AND e.kind IN ('join', 'pass', 'kick', 'ban', 'spamban', 'left', 'abort', 'funnel_close')
-			)
-		END), 0), COALESCE(MAX(f.join_event_id IS NULL), 0)
-		FROM events j LEFT JOIN funnel_entries f ON f.join_event_id = j.id
-		WHERE j.chat_id = ?1 AND j.kind = 'join' AND j.at >= ?2 AND j.at < ?3
-	`, chatID, from.Unix(), until.Unix()).Scan(&s.Pending, &s.LegacyPendingEstimate)
+	// Для старых входов первое следующее событие того же участника завершает
+	// оценку. Повторный вход ограничивает поиск, чтобы не учитывать исход дважды.
+	err = tx.QueryRowContext(ctx, `
+		WITH cohort AS MATERIALIZED (
+			SELECT f.join_event_id IS NULL AS legacy,
+				CASE WHEN f.join_event_id IS NULL THEN (
+					SELECT e.kind FROM events e
+					WHERE e.chat_id = j.chat_id AND e.user_id = j.user_id AND e.at < ?3
+					  AND (e.at, e.id) > (j.at, j.id)
+					  AND e.kind IN ('join', 'pass', 'kick', 'ban', 'spamban', 'left', 'abort', 'funnel_close')
+					ORDER BY e.at, e.id LIMIT 1
+				) WHEN f.closed_at < ?3 THEN COALESCE(f.outcome, '') END AS outcome
+			FROM events j LEFT JOIN funnel_entries f ON f.join_event_id = j.id
+			WHERE j.chat_id = ?1 AND j.kind = 'join' AND j.at >= ?2 AND j.at < ?3
+		)
+		SELECT COUNT(*) FILTER (WHERE outcome = 'pass'), COUNT(*) FILTER (WHERE outcome = 'kick'),
+		       COUNT(*) FILTER (WHERE outcome = 'ban'), COUNT(*) FILTER (WHERE outcome = 'left'),
+		       COUNT(*) FILTER (WHERE outcome = 'abort'), COUNT(*) FILTER (WHERE outcome IS NULL),
+		       COALESCE(MAX(legacy), 0)
+		FROM cohort
+	`, chatID, from.Unix(), until.Unix()).Scan(&s.Funnel.Passed, &s.Funnel.Kicked, &s.Funnel.Banned,
+		&s.Funnel.Left, &s.Funnel.Aborted, &s.Pending, &s.LegacyPendingEstimate)
 	if err != nil {
 		return s, fmt.Errorf("query funnel entries: %w", err)
 	}
@@ -247,7 +260,7 @@ func (d *DB) QueryStats(ctx context.Context, chatID int64, from, until time.Time
 	// sendDailyDigest), так что полуночный `until` исключает этот день.
 	fromDay := DayOf(from)
 	untilDay := DayOf(until)
-	err = d.sql.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(newcomer_count), 0), COALESCE(SUM(oldtimer_count), 0)
 		FROM message_counts
 		WHERE chat_id = ? AND day >= ? AND day < ?
