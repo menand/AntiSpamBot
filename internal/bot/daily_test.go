@@ -144,18 +144,18 @@ func TestReportLine(t *testing.T) {
 
 		{"pending shown", storage.ChatInfo{ChatID: -5, Title: "Бег"},
 			storage.Stats{Joined: 7, Kicked: 5, Left: 1, Pending: 1},
-			"«Бег» — вступило 7, прошло 0, вышли сами 1, кик 5, бан 0, в процессе 1, сообщений: 0"},
+			"«Бег» — вступило 7, прошло 0, вышли сами 1, кик 5, бан 0, из вступивших в процессе 1, сообщений: 0"},
 		// Сообщения отчёта идут всегда, даже когда событий воронки нет числами.
 		{"messages always appended", storage.ChatInfo{ChatID: -5, Title: "Бег"},
 			storage.Stats{Joined: 2, Passed: 1, Pending: 1, MsgNewcomer: 3, MsgOldtimer: 100},
-			"«Бег» — вступило 2, прошло 1, вышли сами 0, кик 0, бан 0, в процессе 1, сообщений: 103"},
+			"«Бег» — вступило 2, прошло 1, вышли сами 0, кик 0, бан 0, из вступивших в процессе 1, сообщений: 103"},
 		// Модерация старожилов не затрагивает ожидания новичков.
 		{"moderation outside the funnel", storage.ChatInfo{ChatID: -5, Title: "Бег"},
 			storage.Stats{Passed: 1, ModKicked: 3},
 			"«Бег» — вступило 0, прошло 1, вышли сами 0, кик 0, бан 0, админ-команды 3, сообщений: 0"},
 		{"aborted closes funnel", storage.ChatInfo{ChatID: -5, Title: "Бег"},
 			storage.Stats{Joined: 2, Aborted: 1, Pending: 1, MsgOldtimer: 5},
-			"«Бег» — вступило 2, прошло 0, вышли сами 0, кик 0, бан 0, не проверено 1, в процессе 1, сообщений: 5"},
+			"«Бег» — вступило 2, прошло 0, вышли сами 0, кик 0, бан 0, не проверено 1, из вступивших в процессе 1, сообщений: 5"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

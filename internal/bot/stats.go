@@ -9,7 +9,6 @@ import (
 
 	"github.com/mymmrac/telego"
 	th "github.com/mymmrac/telego/telegohandler"
-	tu "github.com/mymmrac/telego/telegoutil"
 
 	"github.com/menand/AntiSpamBot/internal/storage"
 )
@@ -88,18 +87,6 @@ func (b *Bot) loadStatsView(ctx context.Context, chatID int64, from, until time.
 		v.infos = map[int64]storage.UserInfo{}
 	}
 	return v, nil
-}
-
-func (b *Bot) isChatAdmin(ctx context.Context, chatID, userID int64) (bool, error) {
-	m, err := b.api.GetChatMember(ctx, &telego.GetChatMemberParams{
-		ChatID: tu.ID(chatID),
-		UserID: userID,
-	})
-	if err != nil {
-		return false, err
-	}
-	status := m.MemberStatus()
-	return status == "creator" || status == "administrator", nil
 }
 
 type statsPeriod string
@@ -242,33 +229,36 @@ func renderStats(
 	fmt.Fprintf(&sb, "<b>📊 Статистика за %s</b>\n\n", label)
 
 	fmt.Fprintf(&sb, "👋 <b>Новых участников:</b> %d\n", s.Joined)
+	funnel := s.Funnel
 	if s.Joined > 0 {
-		fmt.Fprintf(&sb, "• Прошли капчу: %d (%s)\n", s.Passed, pct(s.Passed, s.Joined))
-		fmt.Fprintf(&sb, "• Кикнуты: %d (%s)\n", s.Kicked, pct(s.Kicked, s.Joined))
-		fmt.Fprintf(&sb, "• Забанены: %d (%s)\n", s.Banned, pct(s.Banned, s.Joined))
-		if s.Left > 0 {
-			fmt.Fprintf(&sb, "• Вышли сами: %d (%s)\n", s.Left, pct(s.Left, s.Joined))
+		if s.LegacyPendingEstimate {
+			sb.WriteString("<i>Часть исходов оценена по истории событий.</i>\n")
 		}
-		if s.Aborted > 0 {
-			// Сорванные по вине бота проверки — не «вышли сами»: юзер остался
-			// в чате и был выпущен без капчи.
-			fmt.Fprintf(&sb, "• Не удалось проверить: %d\n", s.Aborted)
+		fmt.Fprintf(&sb, "• Прошли капчу: %d (%s)\n", funnel.Passed, pct(funnel.Passed, s.Joined))
+		fmt.Fprintf(&sb, "• Кикнуты: %d (%s)\n", funnel.Kicked, pct(funnel.Kicked, s.Joined))
+		fmt.Fprintf(&sb, "• Забанены: %d (%s)\n", funnel.Banned, pct(funnel.Banned, s.Joined))
+		if funnel.Left > 0 {
+			fmt.Fprintf(&sb, "• Вышли сами: %d (%s)\n", funnel.Left, pct(funnel.Left, s.Joined))
 		}
-		if s.Pending > 0 || s.LegacyPendingEstimate {
-			fmt.Fprintf(&sb, "• В процессе: %d", s.Pending)
-			if s.LegacyPendingEstimate {
-				sb.WriteString(" (оценка по истории)")
-			}
-			sb.WriteByte('\n')
+		if funnel.Aborted > 0 {
+			fmt.Fprintf(&sb, "• Не удалось проверить: %d\n", funnel.Aborted)
+		}
+		if other := s.Joined - funnel.Passed - funnel.Kicked - funnel.Banned - funnel.Left - funnel.Aborted - s.Pending; other > 0 {
+			fmt.Fprintf(&sb, "• Другие исходы: %d\n", other)
+		}
+		if s.Pending > 0 {
+			fmt.Fprintf(&sb, "• В процессе: %d\n", s.Pending)
 		}
 	}
-	// Спам-баны — вне воронки капчи (банят уже вошедших), поэтому отдельной
-	// строкой и без процента от Joined.
+	period := storage.FunnelOutcomes{Passed: s.Passed, Kicked: s.Kicked, Banned: s.Banned, Left: s.Left, Aborted: s.Aborted}
+	if period != funnel {
+		fmt.Fprintf(&sb, "\n<b>События за период:</b> прошли капчу %d, кикнуты %d, забанены %d, вышли сами %d, не удалось проверить %d\n",
+			s.Passed, s.Kicked, s.Banned, s.Left, s.Aborted)
+	}
+	// Общие счётчики спам-банов и команд учитывают все события периода.
 	if s.SpamBanned > 0 {
 		fmt.Fprintf(&sb, "🤖 <b>Забанено ИИ-антиспамом:</b> %d\n", s.SpamBanned)
 	}
-	// Команды админов (/kick /ban) — тоже вне воронки: их жертва чаще всего
-	// не из «новых участников» окна, процент от Joined был бы ложью.
 	if s.ModKicked > 0 || s.ModBanned > 0 {
 		fmt.Fprintf(&sb, "🛡 <b>Командами админов:</b> кикнуто %d, забанено %d\n",
 			s.ModKicked, s.ModBanned)
@@ -314,9 +304,7 @@ func renderStats(
 				reasonSuffix(uc.LastReason, infos))
 		})
 
-	// Список мерджит ban+spamban (капча-баны + вердикты ИИ-антиспама) — суффикс
-	// в заголовке, чтобы числа не «расходились» с пулей воронки выше (та
-	// считает только капча-баны, и это осознанное разделение).
+	// Список учитывает все баны периода, включая вердикты ИИ-антиспама.
 	appendUserList(&sb, "\n⛔️ <b>Забанены (вкл. ИИ-антиспам):</b>\n", banned, maxItems,
 		func(i int, uc storage.UserCount) string {
 			return fmt.Sprintf("%d. %s%s\n", i+1,

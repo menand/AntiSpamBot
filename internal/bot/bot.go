@@ -42,10 +42,11 @@ type Bot struct {
 	db    *storage.DB
 	log   *slog.Logger
 
-	me        *telego.User
-	runCtx    context.Context
-	startedAt time.Time
-	version   string
+	me             *telego.User
+	runCtx         context.Context
+	restoredTimers []func()
+	startedAt      time.Time
+	version        string
 
 	// Активные ожидания «ответь на приветствие» (режим reply_check).
 	replies *replyStore
@@ -223,6 +224,7 @@ func (b *Bot) Run(parent context.Context) error {
 	punishRestoreCtx, cancelPunishRestore := context.WithTimeout(ctx, 30*time.Second)
 	b.reconcilePunishments(punishRestoreCtx)
 	cancelPunishRestore()
+	b.restoredTimers = make([]func(), 0)
 	restored, err := b.retryPendingRestore(ctx, "captchas", b.restorePending)
 	if err != nil {
 		return err
@@ -475,6 +477,23 @@ func (b *Bot) setCommands(ctx context.Context) error {
 	})
 }
 
+// На старте ответы из очереди Telegram должны опередить восстановленные таймеры.
+// Очередь принадлежит только Run и вызываемому им pollUpdates.
+func (b *Bot) onPollReady(timer func()) {
+	if b.restoredTimers == nil {
+		b.goSafe("restoredTimer", timer)
+		return
+	}
+	b.restoredTimers = append(b.restoredTimers, timer)
+}
+
+func (b *Bot) startRestoredTimers() {
+	for _, timer := range b.restoredTimers {
+		b.goSafe("restoredTimer", timer)
+	}
+	b.restoredTimers = nil
+}
+
 func (b *Bot) restorePending(ctx context.Context) (int, error) {
 	rows, err := b.db.LoadAllPending(ctx)
 	if err != nil {
@@ -544,7 +563,7 @@ func (b *Bot) restorePending(ctx context.Context) (int, error) {
 		p := b.store.Put(row.ChatID, row.UserID, row.MessageID, row.CorrectIdx, expires, row.ThreadID, row.EphemeralID, stage)
 		// Живые строки доигрывают остаток серии со своей стадии; истёкшие —
 		// наказываются секундным грейсом выше.
-		b.goSafe("captchaStageLoop", func() { b.captchaStageLoop(row.ChatID, row.UserID, p) })
+		b.onPollReady(func() { b.captchaStageLoop(row.ChatID, row.UserID, p) })
 		restored++
 	}
 	b.log.Info("restored pending captchas", "count", restored, "total", len(rows))

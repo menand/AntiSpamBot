@@ -246,7 +246,7 @@ func (b *Bot) execUnmod(action string, chatID, targetID int64, full *fullUnbanRe
 	// Закрывающий pass — только если сняли именно живую проверку (иначе
 	// join без терминального события навсегда остался бы в «В процессе»):
 	// пройти проверку юзер уже не может — прецедент /mute и
-	// releaseMigratedCaptchas. Капча и reply-wait одновременно активны не
+	// migrateChatState. Капча и reply-wait одновременно активны не
 	// бывают, pass пишется максимум один.
 	if captchaLive || replyLive {
 		if err := b.db.RecordEvent(b.runCtx, chatID, targetID, storage.EventPass, time.Now(), ""); err != nil {
@@ -484,7 +484,14 @@ func (b *Bot) handleModChoiceCallback(ctx *th.Context, query telego.CallbackQuer
 		_ = b.api.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).
 			WithText("Это не участник чата.").WithShowAlert())
 		return nil
-	case b.canManageChat(ctx, targetID, chatID):
+	}
+	admin, verified := b.chatManager(ctx, targetID, chatID)
+	if !verified {
+		_ = b.api.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).
+			WithText("Не удалось проверить роль участника. Попробуйте позже.").WithShowAlert())
+		return nil
+	}
+	if admin {
 		_ = b.api.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).
 			WithText("Это админ — не трону.").WithShowAlert())
 		return nil

@@ -60,7 +60,7 @@ func TestReplyGreetingStageSurvivesRestart(t *testing.T) {
 	if err := b.db.SetWelcomeMode(b.runCtx, testChatID, string(welcomeReply)); err != nil {
 		t.Fatal(err)
 	}
-	fc.respSeq["sendMessage"] = []string{replyAnchorResponse(101), replyAnchorResponse(102)}
+	fc.respSeq["sendMessage"] = []string{replyAnchorResponse(102)}
 
 	// Первую стадию делаем истёкшей и запускаем обычный таймер после
 	// привязки. Следующая получит полный интервал и переживёт рестарт.
@@ -76,8 +76,7 @@ func TestReplyGreetingStageSurvivesRestart(t *testing.T) {
 	if got, _ := b.replies.Get(testChatID, testUserID); got != p {
 		t.Fatal("an unbound stage accepted a button")
 	}
-	s := b.chatSettings(b.runCtx, testChatID)
-	if !b.sendReplyGreeting(b.runCtx, s, p) {
+	if !b.bindReplyGreeting(b.runCtx, p, 101, -time.Second) {
 		t.Fatal("initial greeting was not sent")
 	}
 	b.goSafe("replyWaitLoop test", func() { b.replyWaitLoop(testChatID, testUserID, p) })
@@ -340,6 +339,47 @@ func TestReplySpamBanFailureLeavesReplyWait(t *testing.T) {
 				if kinds := statsKinds(t, db, testChatID, testUserID); kinds[storage.EventSpamBan] != 1 || kinds[storage.EventPass] != 0 {
 					t.Fatalf("retry did not record the confirmed ban once: %v", kinds)
 				}
+			}
+		})
+	}
+}
+
+func TestRestoreExpiredReplyWithoutAnchor(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			b, db, fc := newFlowBot(t)
+			ctx := b.runCtx
+			serviceableChat(t, b, db, testChatID)
+			if err := db.SetWelcomeMode(ctx, testChatID, string(welcomeReply)); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.PutPendingReply(ctx, storage.PendingReply{ChatID: testChatID, UserID: testUserID, Stage: 3, ExpiresAt: time.Now().Add(-time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+			if fail {
+				fc.resp["sendMessage"] = `{"message_id":0}`
+			}
+			n, err := b.restorePendingReplies(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, err := db.LoadAllPendingReplies(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fail {
+				if n != 0 || len(rows) != 0 || statsKinds(t, db, testChatID, testUserID)[storage.EventPass] != 1 {
+					t.Fatalf("undelivered reminder still armed: %d / %v", n, rows)
+				}
+			} else {
+				p, ok := b.replies.Take(testChatID, testUserID)
+				if !ok || n != 1 || len(rows) != 1 || rows[0].GreetingMsgID == 0 || time.Until(rows[0].ExpiresAt) < 25*time.Second || time.Until(p.ExpiresAt) < 25*time.Second {
+					t.Fatalf("missing full interval: %v", rows)
+				}
+				p.Cancel()
+			}
+			if fc.callCount("banChatMember") != 0 {
+				t.Fatal("unexpected ban")
 			}
 		})
 	}

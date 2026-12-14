@@ -177,3 +177,63 @@ func TestLegacyPendingCaptchaContinuesAfterSchemaUpgrade(t *testing.T) {
 		t.Fatalf("legacy activation should only verify membership: %v", calls)
 	}
 }
+
+func TestCrashBetweenCaptchaStages(t *testing.T) {
+	for _, eph := range []bool{false, true} {
+		t.Run(fmt.Sprint(eph), func(t *testing.T) {
+			b, db, fc := newFlowBot(t)
+			ctx := b.runCtx
+			serviceableChat(t, b, db, testChatID)
+			msgID, ephID := 10, 0
+			if eph {
+				msgID, ephID = 0, 42
+			}
+			p := b.store.Put(testChatID, testUserID, msgID, 1, time.Now().Add(-time.Second), 77, ephID, 2)
+			// Проверяем и старое бессрочное ограничение, и актуальное с until_date.
+			var until int64
+			if !eph {
+				row, err := b.newCaptchaPreparation(ctx, testChatID, testUserID, 77, b.chatSettings(ctx, testChatID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				until = row.RestrictUntil
+			}
+			if err := db.PutPending(ctx, storage.PendingRow{ChatID: testChatID, UserID: testUserID, MessageID: msgID, EphemeralID: ephID, Stage: 2, ThreadID: 77, ExpiresAt: p.ExpiresAt}); err != nil {
+				t.Fatal(err)
+			}
+			stop := new(int)
+			caller := interruptedCaptchaCaller{fakeCaller: fc, before: func(url string, _ *telegoapi.RequestData) {
+				if strings.HasSuffix(url, "/sendMessage") {
+					panic(stop)
+				}
+			}}
+			api, err := telego.NewBot("123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi", telego.WithAPICaller(caller), telego.WithDiscardLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.api = api
+			func() {
+				defer func() {
+					if recover() != stop {
+						t.Fatal("stage 3 was not reached")
+					}
+				}()
+				b.advanceCaptchaStage(ctx, testChatID, testUserID, p)
+			}()
+			rows := pendingRows(t, db)
+			if len(rows) != 1 || !rows[0].Preparing() || rows[0].Stage != 3 {
+				t.Fatalf("unconfirmed stage: %+v", rows)
+			}
+			restarted, _, calls := newFlowBot(t)
+			restarted.db = db
+			calls.resp["getChat"] = `{"permissions":{"can_send_messages":true}}`
+			calls.resp["getChatMember"] = fmt.Sprintf(`{"status":"restricted","user":{"id":7},"is_member":true,"until_date":%d}`, until)
+			if n, err := restarted.restorePending(ctx); err != nil || n != 0 {
+				t.Fatalf("restored %d: %v", n, err)
+			}
+			if len(pendingRows(t, db)) != 0 || calls.callCount("restrictChatMember") != 1 || calls.callCount("banChatMember") != 0 || statsKinds(t, db, testChatID, testUserID)[storage.EventAbort] != 1 {
+				t.Fatalf("failed recovery: %v", calls.callList())
+			}
+		})
+	}
+}

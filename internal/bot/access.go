@@ -4,17 +4,16 @@ import (
 	"context"
 	"time"
 
-	"github.com/menand/AntiSpamBot/internal/captcha"
-	"github.com/menand/AntiSpamBot/internal/storage"
 	"github.com/mymmrac/telego"
 	tu "github.com/mymmrac/telego/telegoutil"
+
+	"github.com/menand/AntiSpamBot/internal/captcha"
+	"github.com/menand/AntiSpamBot/internal/storage"
 )
 
 // userChats возвращает подмножество известных чатов, которыми юзер может
-// управлять: для OWNER_IDS — все, для остальных — только чаты, где юзер
-// админ/создатель. Проверки админства идут через 6-часовой кэш, поэтому
-// только первое открытие меню стоит не-владельцу N API-запросов при N
-// известных чатах. Чаты, не подтверждённые владельцем (pending/rejected),
+// управлять: для OWNER_IDS — все, для остальных — только чаты со свежим
+// подтверждением статуса администратора. Чаты, не одобренные владельцем,
 // не показываем: решения по ним принимаются ЛС-вопросом, а меню/статистика
 // их засветили бы пустыми данными.
 func (b *Bot) userChats(ctx context.Context, userID int64) ([]storage.ChatInfo, error) {
@@ -35,7 +34,7 @@ func (b *Bot) userChats(ctx context.Context, userID int64) ([]storage.ChatInfo, 
 	}
 	out := make([]storage.ChatInfo, 0, len(serviceable))
 	for _, c := range serviceable {
-		if b.isChatAdminCached(ctx, c.ChatID, userID) {
+		if b.canManageChat(ctx, userID, c.ChatID) {
 			out = append(out, c)
 		}
 	}
@@ -78,19 +77,18 @@ func (b *Bot) dailyReportChats(ctx context.Context, userID int64) ([]storage.Cha
 
 // canManageChat отвечает, может ли юзер смотреть статистику и крутить
 // настройки конкретного чата: либо владелец бота, либо админ/создатель чата.
-// Админство перепроверяется ЖИВО (getChatMember мимо кэша): в чатах, где бот
-// сам не админ, Telegram не доставляет chat_member-события, и пониженный
-// админ иначе сидел бы в 6-часовом кэше со всеми кнопками. Ошибка API —
-// откат на кэш (тот же компромисс «ошибка не отбирает права», что и у
-// punishNonAdmin), так что один 429 не выкидывает настоящего админа.
 func (b *Bot) canManageChat(ctx context.Context, userID, chatID int64) bool {
+	admin, verified := b.chatManager(ctx, userID, chatID)
+	return admin && verified
+}
+
+// chatManager distinguishes a confirmed non-admin from an unavailable role
+// lookup. Moderation targets require a confirmed non-admin.
+func (b *Bot) chatManager(ctx context.Context, userID, chatID int64) (admin, verified bool) {
 	if b.isOwner(userID) {
-		return true
+		return true, true
 	}
-	if isAdmin, sure := b.isChatAdminFresh(ctx, chatID, userID); sure {
-		return isAdmin
-	}
-	return b.isChatAdminCached(ctx, chatID, userID)
+	return b.isChatAdminFresh(ctx, chatID, userID)
 }
 
 // chatSettings возвращает дефолты при ошибке чтения для путей, которым
@@ -105,11 +103,10 @@ func (b *Bot) chatSettings(ctx context.Context, chatID int64) storage.ChatSettin
 }
 
 // botCanRestrict проверяет, есть ли у бота права «Блокировка пользователей»
-// в чате. Кэш не используется — проверка живая (бот не получает chat_member
-// о себе). Ошибка API = false (fail-closed: без прав модерация не работает).
-func (b *Bot) botCanRestrict(ctx context.Context, chatID int64) bool {
+// в чате. Второй результат показывает, известен ли статус бота.
+func (b *Bot) botCanRestrict(ctx context.Context, chatID int64) (allowed, verified bool) {
 	if b.me == nil {
-		return false
+		return false, false
 	}
 	m, err := b.api.GetChatMember(ctx, &telego.GetChatMemberParams{
 		ChatID: tu.ID(chatID),
@@ -117,13 +114,10 @@ func (b *Bot) botCanRestrict(ctx context.Context, chatID int64) bool {
 	})
 	if err != nil {
 		b.log.Debug("botCanRestrict: getChatMember", "err", err, "chat", chatID)
-		return false
+		return false, false
 	}
 	admin, ok := m.(*telego.ChatMemberAdministrator)
-	if !ok {
-		return false
-	}
-	return admin.CanRestrictMembers
+	return ok && admin.CanRestrictMembers, true
 }
 
 // effectiveMaxAttempts резолвит число попыток: пер-чатовый override, если
@@ -181,4 +175,98 @@ func effectiveCaptchaMode(s storage.ChatSettings) captcha.Mode {
 	default:
 		return captcha.ModeCircles
 	}
+}
+
+func (b *Bot) chatAllowed(chatID int64) bool {
+	if b.cfg.AllowedChats == nil {
+		return true
+	}
+	_, ok := b.cfg.AllowedChats[chatID]
+	return ok
+}
+
+const (
+	// adminCacheTTL — кэш «юзер — админ». Позитивные ответы живут долго:
+	// разжалование бот увидит по chat_member и инвалидирует. Негативные —
+	// коротко: в чате, где бот сам не админ, Telegram не шлёт chat_member
+	// вообще, и свежеповышенный админ иначе ждал бы до 6 часов.
+	adminCacheTTL    = 6 * time.Hour
+	adminCacheNegTTL = 10 * time.Minute
+)
+
+func (b *Bot) isChatAdmin(ctx context.Context, chatID, userID int64) (bool, error) {
+	m, err := b.api.GetChatMember(ctx, &telego.GetChatMemberParams{
+		ChatID: tu.ID(chatID),
+		UserID: userID,
+	})
+	if err != nil {
+		return false, err
+	}
+	status := m.MemberStatus()
+	return status == "creator" || status == "administrator", nil
+}
+
+type adminCacheEntry struct {
+	isAdmin bool
+	until   time.Time
+}
+
+// isChatAdminCached — isChatAdmin с кэшем (TTL 6 ч + инвалидация из
+// handleChatMember при смене статуса). Используется в частых проверках
+// сообщений, чтобы пропускать администраторов.
+func (b *Bot) isChatAdminCached(ctx context.Context, chatID, userID int64) bool {
+	isAdmin, _ := b.isChatAdminVerified(ctx, chatID, userID)
+	return isAdmin
+}
+
+// isChatAdminVerified — как isChatAdminCached, но отличает подтверждённый
+// ответ (sure=true — из кэша или удачного getChatMember) от неизвестности
+// из-за ошибки API (false, false). Наказание за админскую команду допустимо
+// только по подтверждённому «не админ» — иначе один 429 на getChatMember
+// превращал бы настоящего админа в «нарушителя».
+func (b *Bot) isChatAdminVerified(ctx context.Context, chatID, userID int64) (isAdmin, sure bool) {
+	k := chatUser{chatID, userID}
+	b.adminMu.Lock()
+	e, ok := b.adminCache[k]
+	b.adminMu.Unlock()
+	if ok && time.Now().Before(e.until) {
+		return e.isAdmin, true
+	}
+	return b.isChatAdminFresh(ctx, chatID, userID)
+}
+
+func (b *Bot) invalidateAdminCache(chatID, userID int64) {
+	b.adminMu.Lock()
+	delete(b.adminCache, chatUser{chatID, userID})
+	b.adminMu.Unlock()
+}
+
+// isChatAdminFresh — живая проверка админства мимо кэша, с обновлением кэша
+// её результатом. Действия администратора и наказание за их попытку
+// требуют свежей проверки. При ошибке API роль остаётся неизвестной.
+func (b *Bot) isChatAdminFresh(ctx context.Context, chatID, userID int64) (isAdmin, sure bool) {
+	isAdmin, err := b.isChatAdmin(ctx, chatID, userID)
+	if err != nil {
+		return false, false
+	}
+	b.cacheAdmin(chatID, userID, isAdmin)
+	return isAdmin, true
+}
+
+// cacheAdmin пишет результат проверки в админ-кэш: позитив на полный TTL,
+// негатив — на короткий (adminCacheNegTTL).
+func (b *Bot) cacheAdmin(chatID, userID int64, isAdmin bool) {
+	ttl := adminCacheTTL
+	if !isAdmin {
+		ttl = adminCacheNegTTL
+	}
+	b.adminMu.Lock()
+	b.adminCache[chatUser{chatID, userID}] = adminCacheEntry{isAdmin: isAdmin, until: time.Now().Add(ttl)}
+	b.adminMu.Unlock()
+}
+
+// isGoldenVoice — «золотой голос»: владелец бота или админ этого чата. Его
+// кнопка решает спам-плашку единолично, а его /spam исполняется мгновенно.
+func (b *Bot) isGoldenVoice(chatID, userID int64) bool {
+	return b.canManageChat(b.runCtx, userID, chatID)
 }

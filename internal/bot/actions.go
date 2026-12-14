@@ -53,6 +53,10 @@ func retryTG(ctx context.Context, call func() error) error {
 }
 
 func retryWith(ctx context.Context, backoffs []time.Duration, call func() error) error {
+	return retryWithStop(ctx, backoffs, call, nil)
+}
+
+func retryWithStop(ctx context.Context, backoffs []time.Duration, call func() error, stop func(error) bool) error {
 	var lastErr error
 	for _, wait := range backoffs {
 		if ra, ok := retryAfterDelay(lastErr); ok && ra > wait {
@@ -67,6 +71,9 @@ func retryWith(ctx context.Context, backoffs []time.Duration, call func() error)
 		}
 		if lastErr = call(); lastErr == nil {
 			return nil
+		}
+		if stop != nil && stop(lastErr) {
+			break
 		}
 	}
 	return lastErr
@@ -339,10 +346,10 @@ var errBanUnconfirmed = errors.New("permanent ban awaits confirmation")
 
 // banRevoke — постоянный бан со стиранием сообщений. Вызывающий держит очередь прав участника.
 func (b *Bot) banRevoke(ctx context.Context, chatID, userID int64) error {
-	return b.banRevokeWith(ctx, chatID, userID, tgBackoffs)
+	return b.banRevokeWith(ctx, chatID, userID, tgBackoffs, nil)
 }
 
-func (b *Bot) banRevokeWith(ctx context.Context, chatID, userID int64, backoffs []time.Duration) error {
+func (b *Bot) banRevokeWith(ctx context.Context, chatID, userID int64, backoffs []time.Duration, stop func(error) bool) error {
 	row, found, err := b.db.GetPendingAdmission(ctx, chatID, userID)
 	if err != nil {
 		return err
@@ -355,7 +362,7 @@ func (b *Bot) banRevokeWith(ctx context.Context, chatID, userID int64, backoffs 
 			return err
 		}
 	}
-	err = retryWith(ctx, backoffs, func() error {
+	err = retryWithStop(ctx, backoffs, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -372,7 +379,7 @@ func (b *Bot) banRevokeWith(ctx context.Context, chatID, userID int64, backoffs 
 			uncertain = true
 		}
 		return err
-	})
+	}, stop)
 	if err == nil {
 		if found {
 			if err := b.retireBannedAdmission(ctx, row); err != nil {

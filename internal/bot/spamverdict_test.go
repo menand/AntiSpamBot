@@ -450,3 +450,83 @@ func TestDirectSpamVerdictRefusalKeepsTargetDeletionWithoutFanout(t *testing.T) 
 		t.Fatalf("definite refusal recorded %d ban events", count)
 	}
 }
+
+func TestLocalSpamVerdictPersistsFloodWait(t *testing.T) {
+	for _, pathType := range []string{"direct", "vote"} {
+		t.Run(pathType, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "floodwait.db")
+			b, fc := replyAnchorBot(t, path)
+			serviceableChat(t, b, b.db, testChatID)
+			ctx, stop := context.WithTimeout(b.runCtx, 3*time.Second)
+			defer stop()
+			b.runCtx = ctx
+			fc.err["banChatMember"] = spamTestFloodWait()
+			now := time.Now()
+			if pathType == "direct" {
+				v := storage.SpamVote{ChatID: testChatID, AuthorID: testUserID, BotMsgID: -testUserID, TargetMsgID: 110, CreatedAt: now}
+				if banned, id := b.executeSpamBan(v, storage.ReasonVotePrefix, "test"); banned || id == 0 {
+					t.Fatalf("ban should be queued after 429: %v / %v", banned, id)
+				}
+			} else {
+				v := acceptTestSpamVerdict(t, b, testChatID)
+				b.applySpamVerdict(ctx, v.ID, v.ChatID, v.AuthorID)
+			}
+			if fc.callCount("banChatMember") != 1 || fc.callCount("deleteMessage") != 0 {
+				t.Fatalf("expected a single attempt without fallback deletion: %v", fc.callList())
+			}
+			if err := b.db.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			restarted, recovered := replyAnchorBot(t, path)
+			restarted.resumeSpamVerdicts(restarted.runCtx)
+			rows, err := restarted.db.ListSpamVerdicts(restarted.runCtx)
+			if err != nil || len(rows) != 1 || rows[0].Outcome != "" || rows[0].RetryNotBefore < now.Add(300*time.Second).UnixMilli() {
+				t.Fatalf("retry deadline was lost on restart: %+v / %v", rows, err)
+			}
+			if recovered.callCount("banChatMember") != 0 || recovered.callCount("getChatMember") != 0 {
+				t.Fatalf("local verdict retried before retry_after: %v", recovered.callList())
+			}
+			if global, err := restarted.db.IsSpamBanned(restarted.runCtx, testUserID); err != nil || global {
+				t.Fatalf("429 must not publish a global spam ban: %t / %v", global, err)
+			}
+		})
+	}
+}
+
+func TestCrossSpamBanPersistsFloodWaitAndContinuesFanout(t *testing.T) {
+	const delayed, other = -100300, -100200
+	path := filepath.Join(t.TempDir(), "cross-floodwait.db")
+	b, fc := replyAnchorBot(t, path)
+	for _, chatID := range []int64{testChatID, delayed, other} {
+		serviceableChat(t, b, b.db, chatID)
+	}
+	v := seedConfirmedCrossBan(t, b, testChatID, delayed, other)
+	fc.errSeq["banChatMember"] = []*telegoapi.Error{spamTestFloodWait(), nil}
+	now := time.Now()
+	b.completeSpamVerdict(b.runCtx, v)
+	if calls := fc.callBodies("banChatMember"); len(calls) != 2 || !strings.Contains(calls[1], `"chat_id":-100200`) {
+		t.Fatalf("429 should allow other cross-ban attempts: %v", calls)
+	}
+	if err := b.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted, recovered := replyAnchorBot(t, path)
+	restarted.resumeSpamVerdicts(restarted.runCtx)
+	targets, err := restarted.db.CrossBanTargets(restarted.runCtx, v.ID)
+	if err != nil || len(targets) != 2 || targets[0].Status != storage.CrossBanStarted ||
+		targets[0].RetryNotBefore < now.Add(300*time.Second).UnixMilli() || targets[1].Status != storage.CrossBanApplied {
+		t.Fatalf("cross-ban state was lost on restart: %+v / %v", targets, err)
+	}
+	if recovered.callCount("banChatMember") != 0 || recovered.callCount("getChatMember") != 0 {
+		t.Fatalf("cross-ban retried before retry_after: %v", recovered.callList())
+	}
+}
+
+func spamTestFloodWait() *telegoapi.Error {
+	return &telegoapi.Error{
+		ErrorCode:  429,
+		Parameters: &telegoapi.ResponseParameters{RetryAfter: 300},
+	}
+}

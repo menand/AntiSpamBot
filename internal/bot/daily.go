@@ -189,7 +189,7 @@ func (b *Bot) deliverDMReport(ctx context.Context, userID int64, day string, mes
 
 // reportLine — однострочная сводка чата для ЛС-отчёта: только счётчики, без
 // имён и топов («без излишних деталей»). Бан = обычные + спам-вердикты.
-// Хвост — «в процессе N» (те же входы окна, что на экране статистики)
+// Хвост — «из вступивших в процессе N» (тот же показатель, что на экране статистики)
 // и «сообщений: M» всегда. Пустота — как в digestHasContent: день с
 // сообщениями, но без событий воронки не называется «без событий».
 func reportLine(c storage.ChatInfo, s storage.Stats) string {
@@ -219,7 +219,7 @@ func reportLine(c storage.ChatInfo, s storage.Stats) string {
 		line += fmt.Sprintf(", не проверено %d", s.Aborted)
 	}
 	if s.Pending > 0 || s.LegacyPendingEstimate {
-		line += fmt.Sprintf(", в процессе %d", s.Pending)
+		line += fmt.Sprintf(", из вступивших в процессе %d", s.Pending)
 		if s.LegacyPendingEstimate {
 			line += " (оценка по истории)"
 		}

@@ -78,7 +78,7 @@ func fakeUsers(startID int64, n, count int) []storage.UserCount {
 }
 
 func TestRenderStatsNewMemberSeconds(t *testing.T) {
-	s := storage.Stats{Joined: 2, Passed: 2}
+	s := storage.Stats{Joined: 2, Passed: 2, Funnel: storage.FunnelOutcomes{Passed: 2}}
 	newMembers := []storage.UserCount{
 		{UserID: 2001, Count: 1, Secs: 12},
 		{UserID: 2002, Count: 1, Secs: -1},
@@ -97,7 +97,8 @@ func TestRenderStatsNewMemberSeconds(t *testing.T) {
 func TestRenderStatsLeft(t *testing.T) {
 	// Воронка с «вышли сами»: строка есть, процент от Joined, «В процессе»
 	// учитывает Left (5+3+1+1=10, значит 0 в процессе).
-	s := storage.Stats{Joined: 10, Passed: 5, Kicked: 3, Banned: 1, Left: 1}
+	s := storage.Stats{Joined: 10, Passed: 5, Kicked: 3, Banned: 1, Left: 1,
+		Funnel: storage.FunnelOutcomes{Passed: 5, Kicked: 3, Banned: 1, Left: 1}}
 	out := renderStats(periodDay, "сегодня", s, 7,
 		0, nil, nil, nil, nil, map[int64]storage.UserInfo{})
 	if !strings.Contains(out, "Вышли сами: 1 (10%)") {
@@ -108,11 +109,27 @@ func TestRenderStatsLeft(t *testing.T) {
 	}
 
 	// Left = 0 — строки нет (не шумим).
-	s2 := storage.Stats{Joined: 10, Passed: 5, Kicked: 3, Banned: 1}
+	s2 := storage.Stats{Joined: 10, Passed: 5, Kicked: 3, Banned: 1, Pending: 1,
+		Funnel: storage.FunnelOutcomes{Passed: 5, Kicked: 3, Banned: 1}}
 	out2 := renderStats(periodDay, "сегодня", s2, 7,
 		0, nil, nil, nil, nil, map[int64]storage.UserInfo{})
 	if strings.Contains(out2, "Вышли сами") {
 		t.Fatalf("no Left — no line expected:\n%s", out2)
+	}
+}
+
+func TestRenderStatsSeparatesCohortFromPeriodEvents(t *testing.T) {
+	s := storage.Stats{Joined: 1, Passed: 2, Pending: 1, LegacyPendingEstimate: true}
+	out := renderStats(periodDay, "сегодня", s, 7, 0, nil, nil, nil, nil, nil)
+	for _, want := range []string{"Прошли капчу: 0 (0%)", "В процессе: 1", "Часть исходов оценена", "События за период:</b> прошли капчу 2"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+
+	out = renderStats(periodDay, "сегодня", storage.Stats{Passed: 2}, 7, 0, nil, nil, nil, nil, nil)
+	if !strings.Contains(out, "События за период:</b> прошли капчу 2") {
+		t.Fatalf("results from earlier joins were omitted:\n%s", out)
 	}
 }
 

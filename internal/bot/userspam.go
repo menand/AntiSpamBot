@@ -55,10 +55,7 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 		return nil
 	}
 
-	// Золотой голос проверяем ДО резолва цели: он зависит только от репортёра,
-	// и ниже-пороговый не-золотой юзер тогда сжигает ровно ОДИН живой вызов
-	// getChatMember до дешёвого отказа доверия (второй — guardModTarget —
-	// ему уже не достаётся). Негатив кэшируется на 10 минут.
+	// Роль репортёра определяет, требуется ли голосование.
 	if b.isGoldenVoice(chatID, message.From.ID) {
 		targetID, ok := b.resolveReportTarget(chatID, r)
 		if !ok {
@@ -303,7 +300,9 @@ func (b *Bot) execGoldenSpamReport(message telego.Message, r *telego.Message, ta
 	// revoke уже стёр её. Исход честный по флагу бана.
 	text := "🚩 " + b.mentionFor(message.From.ID) + " распознал(а) спамера — " +
 		b.mentionFor(targetID) + " забанен с чисткой сообщений."
-	if !banned {
+	if !banned && verdictID != 0 {
+		text = "🚩 Репорт принят. Telegram ограничил частоту запросов, бот повторит бан позже."
+	} else if !banned {
 		text = "🚩 Репорт принят, но забанить не удалось — проверьте права бота."
 	}
 	b.sendHTML(chatID, threadOf(message), b.modReceiver(chatID, message), text)
