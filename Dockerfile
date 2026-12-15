@@ -12,7 +12,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -tags stdjson -trimpath \
     -ldflags="-s -w" -o /out/msgtool ./cmd/msgtool
 
 FROM alpine:3.25
-RUN apk add --no-cache ca-certificates tzdata && \
+RUN apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates tzdata && \
     adduser -D -H -u 10001 bot && \
     mkdir -p /data /run/antispam && chown bot:bot /data /run/antispam
 COPY --from=build /out/bot /usr/local/bin/bot
