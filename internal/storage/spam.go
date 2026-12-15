@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -16,6 +17,8 @@ type SpamVote struct {
 	// TargetMsgID — подозрительное сообщение; 0 = ПРОФИЛЬНАЯ плашка
 	// (голосование о бане по профилю, целевого сообщения не существует).
 	TargetMsgID int
+	Fingerprint string
+	extraIDs    string
 	AuthorID    int64
 	// InitiatorID — кто запустил голосование командой /spam; 0 = плашка ИИ.
 	// Инициатор (как и автор) не голосует в своём репорте.
@@ -24,7 +27,22 @@ type SpamVote struct {
 	CreatedAt   time.Time
 }
 
-const spamVoteColumns = `chat_id, bot_msg_id, target_msg_id, author_id, initiator_id, prob, created_at`
+const spamVoteColumns = `chat_id, bot_msg_id, target_msg_id, author_id, initiator_id, prob, created_at, fingerprint, extra_ids`
+
+const insertVote = `
+		INSERT INTO spam_votes (` + spamVoteColumns + `)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, coalesce(nullif(?, ''), '[]')
+		WHERE NOT EXISTS (
+			SELECT 1 FROM spam_votes WHERE chat_id = ? AND author_id = ?
+		) AND NOT EXISTS (
+			SELECT 1 FROM spam_verdicts WHERE chat_id = ? AND author_id = ?
+		)
+	`
+
+func (v SpamVote) insertArgs() []any {
+	return []any{v.ChatID, v.BotMsgID, v.TargetMsgID, v.AuthorID, v.InitiatorID,
+		v.Prob, v.CreatedAt.Unix(), v.Fingerprint, v.extraIDs, v.ChatID, v.AuthorID, v.ChatID, v.AuthorID}
+}
 
 // PutSpamVoteOnce создаёт голосование ТОЛЬКО если у автора ещё нет живой
 // плашки — атомарно, одним INSERT…WHERE NOT EXISTS (check-then-act гонка
@@ -39,16 +57,7 @@ const spamVoteColumns = `chat_id, bot_msg_id, target_msg_id, author_id, initiato
 // Инвариант «одна активная плашка на автора» общий для всех трёх путей
 // создания: ИИ-спам-чек, профиль-чек и ручной репорт /spam.
 func (d *DB) PutSpamVoteOnce(ctx context.Context, v SpamVote) (bool, error) {
-	res, err := d.sql.ExecContext(ctx, `
-		INSERT INTO spam_votes (chat_id, bot_msg_id, target_msg_id, author_id, initiator_id, prob, created_at)
-		SELECT ?, ?, ?, ?, ?, ?, ?
-		WHERE NOT EXISTS (
-			SELECT 1 FROM spam_votes WHERE chat_id = ? AND author_id = ?
-		) AND NOT EXISTS (
-			SELECT 1 FROM spam_verdicts WHERE chat_id = ? AND author_id = ?
-		)
-	`, v.ChatID, v.BotMsgID, v.TargetMsgID, v.AuthorID, v.InitiatorID,
-		v.Prob, v.CreatedAt.Unix(), v.ChatID, v.AuthorID, v.ChatID, v.AuthorID)
+	res, err := d.sql.ExecContext(ctx, insertVote, v.insertArgs()...)
 	if err != nil {
 		return false, fmt.Errorf("put spam vote once: %w", err)
 	}
@@ -61,10 +70,10 @@ func (d *DB) PutSpamVoteOnce(ctx context.Context, v SpamVote) (bool, error) {
 
 func (d *DB) PutSpamVote(ctx context.Context, v SpamVote) error {
 	_, err := d.sql.ExecContext(ctx, `
-		INSERT INTO spam_votes (chat_id, bot_msg_id, target_msg_id, author_id, initiator_id, prob, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO spam_votes (`+spamVoteColumns+`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]')
 		ON CONFLICT(chat_id, bot_msg_id) DO NOTHING
-	`, v.ChatID, v.BotMsgID, v.TargetMsgID, v.AuthorID, v.InitiatorID, v.Prob, v.CreatedAt.Unix())
+	`, v.ChatID, v.BotMsgID, v.TargetMsgID, v.AuthorID, v.InitiatorID, v.Prob, v.CreatedAt.Unix(), v.Fingerprint)
 	if err != nil {
 		return fmt.Errorf("put spam vote: %w", err)
 	}
@@ -75,7 +84,7 @@ func scanSpamVote(scanner interface{ Scan(dest ...any) error }) (SpamVote, error
 	var v SpamVote
 	var at int64
 	if err := scanner.Scan(&v.ChatID, &v.BotMsgID, &v.TargetMsgID, &v.AuthorID,
-		&v.InitiatorID, &v.Prob, &at); err != nil {
+		&v.InitiatorID, &v.Prob, &at, &v.Fingerprint, &v.extraIDs); err != nil {
 		return v, err
 	}
 	v.CreatedAt = time.Unix(at, 0)
@@ -126,8 +135,7 @@ func (d *DB) TakeSpamVote(ctx context.Context, chatID int64, botMsgID int) (bool
 	return n > 0, nil
 }
 
-// HasPendingVoteForAuthor: не вешаем вторую плашку на того же автора — при
-// вердикте «спам» revoke_messages снесёт все его сообщения разом.
+// HasPendingVoteForAuthor не даёт открыть второе голосование на того же автора.
 func (d *DB) HasPendingVoteForAuthor(ctx context.Context, chatID, authorID int64) (bool, error) {
 	var one int
 	err := d.sql.QueryRowContext(ctx,
@@ -671,28 +679,102 @@ func (d *DB) TakeSpamVoteByAuthor(ctx context.Context, chatID, authorID int64) (
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	var botMsgID int
-	err = tx.QueryRowContext(ctx,
-		`SELECT bot_msg_id FROM spam_votes WHERE chat_id = ? AND author_id = ? AND bot_msg_id > 0 LIMIT 1`,
-		chatID, authorID).Scan(&botMsgID)
+	vote, err := takeAuthorVote(ctx, tx, chatID, authorID)
+	if err != nil {
+		return 0, false, err
+	}
+	return vote.BotMsgID, vote.BotMsgID > 0, tx.Commit()
+}
+
+func takeAuthorVote(ctx context.Context, tx *sql.Tx, chatID, authorID int64) (SpamVote, error) {
+	vote, err := scanSpamVote(tx.QueryRowContext(ctx, `SELECT `+spamVoteColumns+` FROM spam_votes
+        WHERE chat_id = ? AND author_id = ? AND bot_msg_id > 0 LIMIT 1`, chatID, authorID))
+	botMsgID := vote.BotMsgID
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+		return SpamVote{}, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("take vote by author: select: %w", err)
+		return SpamVote{}, fmt.Errorf("take vote by author: select: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM spam_votes WHERE chat_id = ? AND bot_msg_id = ?`, chatID, botMsgID); err != nil {
-		return 0, false, fmt.Errorf("take vote by author: delete vote: %w", err)
+		return SpamVote{}, fmt.Errorf("take vote by author: delete vote: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM spam_ballots WHERE chat_id = ? AND bot_msg_id = ?`, chatID, botMsgID); err != nil {
-		return 0, false, fmt.Errorf("take vote by author: delete ballots: %w", err)
+		return SpamVote{}, fmt.Errorf("take vote by author: delete ballots: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, false, fmt.Errorf("take vote by author: commit: %w", err)
+	return vote, nil
+}
+
+// ClaimSpamReport заменяет голосование прямым решением без окна для второго репорта.
+func (d *DB) ClaimSpamReport(ctx context.Context, v *SpamVote) (int, bool, error) {
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, false, err
 	}
-	return botMsgID, true, nil
+	defer tx.Rollback() //nolint:errcheck
+	old, err := takeAuthorVote(ctx, tx, v.ChatID, v.AuthorID)
+	if err != nil {
+		return 0, false, err
+	}
+	if old.BotMsgID > 0 {
+		ids, err := old.SpamMessageIDs()
+		if err != nil {
+			return 0, false, err
+		}
+		raw, err := json.Marshal(ids)
+		if err != nil {
+			return 0, false, err
+		}
+		v.extraIDs = string(raw)
+	}
+	r, err := tx.ExecContext(ctx, insertVote, v.insertArgs()...)
+	if err != nil {
+		return 0, false, err
+	}
+	n, err := r.RowsAffected()
+	if err != nil || n == 0 {
+		return 0, false, err
+	}
+	return old.BotMsgID, true, tx.Commit()
+}
+
+func (v SpamVote) SpamMessageIDs() ([]int, error) {
+	ids := []int{}
+	if v.extraIDs != "" {
+		if err := json.Unmarshal([]byte(v.extraIDs), &ids); err != nil {
+			return nil, err
+		}
+	}
+	if v.TargetMsgID > 0 {
+		ids = append(ids, v.TargetMsgID)
+	}
+	return ids, nil
+}
+
+// TrackSpamMessage не зависит от захвата переписки и настроек ИИ.
+func (d *DB) TrackSpamMessage(ctx context.Context, chatID, authorID int64, msgID int, fingerprint string) (bool, error) {
+	var known, pending bool
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	err = tx.QueryRowContext(ctx, `SELECT
+			EXISTS(SELECT 1 FROM confirmed_spam WHERE fingerprint = ?),
+			EXISTS(SELECT 1 FROM spam_votes WHERE chat_id = ? AND author_id = ? AND bot_msg_id > 0 AND target_msg_id <> ?)`,
+		fingerprint, chatID, authorID, msgID).Scan(&known, &pending)
+	if err != nil || !pending {
+		return known, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE spam_votes SET extra_ids = json_insert(extra_ids, '$[#]', ?)
+		WHERE chat_id = ? AND author_id = ? AND bot_msg_id > 0 AND target_msg_id <> ?
+		AND NOT EXISTS(SELECT 1 FROM json_each(extra_ids) WHERE value = ?)`, msgID, chatID, authorID, msgID, msgID)
+	if err != nil {
+		return false, err
+	}
+	return known, tx.Commit()
 }
 
 // DeleteSpamLocks сносит синтетические lock-строки (bot_msg_id <= 0) — место

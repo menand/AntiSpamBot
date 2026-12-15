@@ -202,11 +202,18 @@ CREATE TABLE IF NOT EXISTS greetings (
     PRIMARY KEY (chat_id, user_id)
 );
 
+-- Общие отпечатки подтверждённых сообщений без текста и данных автора.
+CREATE TABLE IF NOT EXISTS confirmed_spam (
+    fingerprint TEXT PRIMARY KEY NOT NULL
+) WITHOUT ROWID;
+
 -- Активные голосования «спам/не спам»: плашка бота под подозрительным
 -- сообщением. Всё состояние в БД — переживает рестарты без таймеров.
 CREATE TABLE IF NOT EXISTS spam_votes (
     chat_id       INTEGER NOT NULL,
     bot_msg_id    INTEGER NOT NULL, -- сообщение-плашка с кнопками
+    fingerprint   TEXT NOT NULL DEFAULT '',
+    extra_ids     TEXT NOT NULL DEFAULT '[]',
     target_msg_id INTEGER NOT NULL, -- подозрительное сообщение
     author_id     INTEGER NOT NULL,
     -- Кто запустил голосование командой /spam; 0 = плашка ИИ (спам-чек или
@@ -235,6 +242,8 @@ CREATE TABLE IF NOT EXISTS spam_verdicts (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id       INTEGER NOT NULL,
     bot_msg_id    INTEGER NOT NULL,
+    fingerprint   TEXT NOT NULL DEFAULT '',
+    extra_ids     TEXT NOT NULL DEFAULT '[]',
     target_msg_id INTEGER NOT NULL,
     author_id     INTEGER NOT NULL,
     initiator_id  INTEGER NOT NULL,

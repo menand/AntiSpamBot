@@ -324,6 +324,13 @@ func (b *Bot) Run(parent context.Context) error {
 		return nil
 	}))
 
+	bh.Use(func(ctx *th.Context, update telego.Update) error {
+		if b.checkKnownSpam(update.Message) || b.checkKnownSpam(update.EditedMessage) {
+			return nil
+		}
+		return ctx.Next(update)
+	})
+
 	// Цензор карантина — ДО reply-wait middleware: сообщение новичка, ещё
 	// находящегося в карантине (рестрикт «только текст» применён при проходе
 	// капчи), проверяется на форварды и ссылки — серверная грануляция прав их

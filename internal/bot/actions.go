@@ -398,6 +398,12 @@ func (b *Bot) banRevokeWith(ctx context.Context, chatID, userID int64, backoffs 
 	return fmt.Errorf("ban with revoke after retries: %w", err)
 }
 
+func isMissingDeleteTarget(err error) bool {
+	var apiErr *telegoapi.Error
+	return errors.As(err, &apiErr) && apiErr.ErrorCode == 400 &&
+		strings.EqualFold(strings.TrimPrefix(apiErr.Description, "Bad Request: "), "message to delete not found")
+}
+
 func (b *Bot) deleteMessage(ctx context.Context, chatID int64, messageID int) error {
 	err := b.api.DeleteMessage(ctx, &telego.DeleteMessageParams{
 		ChatID:    tu.ID(chatID),

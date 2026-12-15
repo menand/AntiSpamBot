@@ -3,11 +3,7 @@ package bot
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"strings"
-
-	"github.com/mymmrac/telego/telegoapi"
 )
 
 const replyProbeCopyKey = "reply_probe_copy"
@@ -54,9 +50,7 @@ func (b *Bot) cleanupReplyProbeCopy(ctx context.Context) bool {
 
 	err := retryWith(ctx, kickUnbanBackoffs, func() error {
 		err := b.deleteMessage(ctx, copy.ChatID, copy.MessageID)
-		var apiErr *telegoapi.Error
-		if errors.As(err, &apiErr) && apiErr.ErrorCode == 400 &&
-			strings.EqualFold(strings.TrimPrefix(apiErr.Description, "Bad Request: "), "message to delete not found") {
+		if isMissingDeleteTarget(err) {
 			return nil
 		}
 		return err

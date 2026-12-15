@@ -110,8 +110,7 @@ func (b *Bot) spamGatesPass(chatID, userID int64, s storage.ChatSettings) (total
 	if b.isOwner(userID) || b.isChatAdminCached(b.runCtx, chatID, userID) {
 		return total, true
 	}
-	// Одна плашка на автора: при вердикте «спам» banRevoke снесёт все его
-	// сообщения, флагать каждое нет смысла.
+	// Дополнительные сообщения уже учтены в TrackSpamMessage.
 	pending, err := b.db.HasPendingVoteForAuthor(b.runCtx, chatID, userID)
 	if err != nil {
 		b.log.Warn("spam gates: pending vote", "err", err, "chat", chatID, "user", userID)
@@ -221,6 +220,7 @@ func (b *Bot) runSpamCheck(gateCtx context.Context, message telego.Message, s st
 		storage.SpamVote{
 			ChatID:      chatID,
 			TargetMsgID: message.MessageID,
+			Fingerprint: spamFingerprint(&message),
 			AuthorID:    user.ID,
 			Prob:        100, // легаси-колонка NOT NULL, вердикт теперь бинарный — нигде не отображается
 			CreatedAt:   time.Now(),

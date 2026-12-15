@@ -253,7 +253,7 @@ func (d *DB) MigrateChat(ctx context.Context, oldID, newID int64) error {
 
 	// Принятое решение переживает миграцию чата. Старые message ID недействительны.
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE spam_verdicts SET chat_id = ?, bot_msg_id = 0, target_msg_id = 0 WHERE chat_id = ?`, newID, oldID); err != nil {
+		`UPDATE spam_verdicts SET chat_id = ?, bot_msg_id = 0, target_msg_id = 0, extra_ids = '[]' WHERE chat_id = ?`, newID, oldID); err != nil {
 		return fmt.Errorf("migrate spam verdicts: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO spam_verdict_targets (verdict_id, chat_id, status, retry_not_before)

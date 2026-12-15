@@ -659,6 +659,11 @@ func TestSpamFanoutRecoversLegacyOutcomeAndMigratesTargets(t *testing.T) {
 	// Match the schema before cross-ban progress was introduced.
 	for _, q := range []string{
 		"DROP TABLE spam_verdict_targets",
+		"DROP TABLE confirmed_spam",
+		"ALTER TABLE spam_votes DROP COLUMN fingerprint",
+		"ALTER TABLE spam_votes DROP COLUMN extra_ids",
+		"ALTER TABLE spam_verdicts DROP COLUMN fingerprint",
+		"ALTER TABLE spam_verdicts DROP COLUMN extra_ids",
 		"ALTER TABLE spam_verdicts DROP COLUMN fanout_ready",
 		"ALTER TABLE spam_verdicts DROP COLUMN ban_reason",
 	} {

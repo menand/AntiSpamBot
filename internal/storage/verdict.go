@@ -77,11 +77,10 @@ func (d *DB) AcceptSpamVerdict(ctx context.Context, chatID int64, botMsgID int,
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO spam_verdicts (id, chat_id, bot_msg_id, target_msg_id, author_id,
-			initiator_id, prob, created_at, is_spam, why, ballots)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO spam_verdicts (id, `+spamVoteColumns+`, is_spam, why, ballots)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, vote.ChatID, vote.BotMsgID, vote.TargetMsgID, vote.AuthorID, vote.InitiatorID,
-		vote.Prob, vote.CreatedAt.Unix(), spam, why, string(payload)); err != nil {
+		vote.Prob, vote.CreatedAt.Unix(), vote.Fingerprint, vote.extraIDs, spam, why, string(payload)); err != nil {
 		return 0, fmt.Errorf("save accepted verdict: %w", err)
 	}
 	if spam {
@@ -103,7 +102,7 @@ func scanSpamVerdict(row interface{ Scan(...any) error }) (SpamVerdict, error) {
 	var payload string
 	var created int64
 	err := row.Scan(&v.ID, &v.ChatID, &v.BotMsgID, &v.TargetMsgID, &v.AuthorID,
-		&v.InitiatorID, &v.Prob, &created, &v.IsSpam, &v.Why, &payload, &v.Outcome, &v.FanoutReady, &v.BanReason, &v.RetryNotBefore)
+		&v.InitiatorID, &v.Prob, &created, &v.Fingerprint, &v.extraIDs, &v.IsSpam, &v.Why, &payload, &v.Outcome, &v.FanoutReady, &v.BanReason, &v.RetryNotBefore)
 	if err != nil {
 		return v, err
 	}
@@ -155,6 +154,10 @@ func (d *DB) RecordSpamOutcome(ctx context.Context, v SpamVerdict, outcome SpamO
 		return false, err
 	}
 	if outcome == SpamBanApplied {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO confirmed_spam(fingerprint)
+            SELECT fingerprint FROM spam_verdicts WHERE id=? AND is_spam AND fingerprint <> ''`, v.ID); err != nil {
+			return false, err
+		}
 		if err := recordLocalSpamBan(ctx, tx, v, at, reason); err != nil {
 			return false, err
 		}

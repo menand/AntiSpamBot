@@ -128,7 +128,7 @@ func (b *Bot) reconcileCrossBan(ctx context.Context, v storage.SpamVerdict, chat
 			if retryAt, ok := spamBanRetryAt(err); ok {
 				return b.db.DeferCrossBan(ctx, v.ID, chatID, retryAt)
 			}
-			if definitiveBanRejection(err) {
+			if definitiveTelegramRejection(err) {
 				b.log.Warn("cross-chat ban rejected", "err", err, "chat", chatID, "user", userID)
 				return b.db.FinishCrossBan(ctx, v, chatID, storage.CrossBanSkipped)
 			}

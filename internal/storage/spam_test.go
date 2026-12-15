@@ -513,3 +513,35 @@ func TestTakeSpamVoteByAuthorSkipsLocks(t *testing.T) {
 		t.Fatalf("legacy zero-sentinel row must be deleted (found=%v err=%v)", found, err)
 	}
 }
+
+func TestSpamFingerprintRequiresConfirmedBan(t *testing.T) {
+	ctx := t.Context()
+	db := openTest(t)
+	for i, outcome := range []SpamOutcome{SpamCleared, SpamBanDenied, SpamUnavailable, SpamBanApplied} {
+		v := SpamVote{ChatID: -1, AuthorID: 7, BotMsgID: 20 + i, TargetMsgID: 19, Fingerprint: "test", CreatedAt: time.Now()}
+		if err := db.PutSpamVote(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+		if known, err := db.TrackSpamMessage(ctx, -1, 7, 30, "test"); err != nil || known {
+			t.Fatalf("early match: %v %v", known, err)
+		}
+		id, err := db.AcceptSpamVerdict(ctx, -1, v.BotMsgID, func(int, int) (bool, string, bool) { return outcome != SpamCleared, "test", true })
+		if err != nil {
+			t.Fatal(err)
+		}
+		verdict, ok, err := db.SpamVerdict(ctx, id)
+		if err != nil || !ok {
+			t.Fatalf("load: %v %v", ok, err)
+		}
+		ids, err := verdict.SpamMessageIDs()
+		if err != nil || len(ids) != 2 || ids[0] != 30 || ids[1] != 19 {
+			t.Fatalf("lost IDs: %v %v", ids, err)
+		}
+		if ok, err := db.RecordSpamOutcome(ctx, verdict, outcome, time.Now(), "test"); err != nil || !ok {
+			t.Fatalf("save: %v %v", ok, err)
+		}
+		if known, err := db.TrackSpamMessage(ctx, -2, 8, 1, "test"); err != nil || known != (outcome == SpamBanApplied) {
+			t.Fatalf("%s: %v %v", outcome, known, err)
+		}
+	}
+}

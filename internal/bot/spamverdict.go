@@ -154,7 +154,7 @@ func (b *Bot) prepareSpamVerdict(ctx context.Context, id, chatID, userID int64) 
 			b.cleanUpAppliedSpamBan(v.SpamVote)
 		}
 		if banned || v.Outcome == storage.SpamBanDenied {
-			b.deleteSpamTarget(v.SpamVote)
+			b.deleteSpamTarget(ctx, v.SpamVote)
 		}
 	}
 	if banned && !v.FanoutReady {
@@ -244,7 +244,7 @@ func (b *Bot) executeAcceptedSpamVerdict(ctx context.Context, v storage.SpamVerd
 		if b.deferSpamVerdict(ctx, v.ID, err) {
 			return ""
 		}
-		if v.BanReason != "" && definitiveBanRejection(err) {
+		if v.BanReason != "" && definitiveTelegramRejection(err) {
 			return storage.SpamBanDenied
 		}
 		if errors.Is(err, errBanUnconfirmed) {
@@ -284,7 +284,7 @@ func (b *Bot) retireSpamBanAdmission(ctx context.Context, chatID, userID int64) 
 	return b.retireBannedAdmission(ctx, admission)
 }
 
-func definitiveBanRejection(err error) bool {
+func definitiveTelegramRejection(err error) bool {
 	var apiErr *telegoapi.Error
 	return !errors.Is(err, errBanUnconfirmed) && errors.As(err, &apiErr) &&
 		apiErr.ErrorCode >= 400 && apiErr.ErrorCode < 500 && apiErr.ErrorCode != 408 && apiErr.ErrorCode != 429
@@ -335,9 +335,7 @@ func (b *Bot) finishSpamVoteMessage(ctx context.Context, v storage.SpamVerdict) 
 		}
 		return
 	}
-	if err := b.deleteMessage(ctx, v.ChatID, v.BotMsgID); err != nil {
-		b.log.Debug("delete resolved spam vote message", "err", err, "chat", v.ChatID)
-	}
+	b.deleteSpamMessage(ctx, v.ChatID, v.BotMsgID)
 }
 
 // executeSpamBan исполняет «спам»-полвердикта: локальный перманентный бан
@@ -367,7 +365,7 @@ func (b *Bot) executeSpamBan(v storage.SpamVote, reason, why string) (banned boo
 		if b.deferSpamVerdict(b.runCtx, id, err) {
 			return false, id
 		}
-		if definitiveBanRejection(err) {
+		if definitiveTelegramRejection(err) {
 			if err := b.db.CancelSpamVerdict(b.runCtx, id); err != nil {
 				b.log.Warn("close refused direct spam verdict", "err", err, "id", id)
 			}
@@ -385,7 +383,7 @@ func (b *Bot) executeSpamBan(v storage.SpamVote, reason, why string) (banned boo
 		}
 	}
 	if verdictID == 0 {
-		b.deleteSpamTarget(v)
+		b.deleteSpamTarget(b.runCtx, v)
 	}
 	b.log.Info("spam verdict: ban", "chat", v.ChatID, "user", v.AuthorID,
 		"banned", banned, "why", why)
@@ -410,17 +408,42 @@ func (b *Bot) cleanUpAppliedSpamBan(v storage.SpamVote) {
 	}
 }
 
-func (b *Bot) deleteSpamTarget(v storage.SpamVote) {
-	// revoke обычно уже стёр сообщение; ручное удаление — страховка на
-	// случай неудавшегося бана (нет прав), поэтому ошибку глушим тихо.
-	// У профильной плашки целевого сообщения нет (TargetMsgID == 0).
-	// Успешное удаление здесь — тоже действие бота: без метки проба
-	// приписала бы его юзеру (banRevoke выше не прошёл, mark-by-user не лёг).
-	if v.TargetMsgID != 0 {
-		if err := b.deleteMessage(b.runCtx, v.ChatID, v.TargetMsgID); err != nil {
-			b.log.Debug("delete spam target (already gone?)", "err", err, "chat", v.ChatID)
-		} else {
-			b.markReplyWatchDeletedByMessage(v.ChatID, v.TargetMsgID, replyWatchDeletedBySpam)
+func (b *Bot) deleteSpamTarget(ctx context.Context, v storage.SpamVote) {
+	ids, err := v.SpamMessageIDs()
+	if err != nil {
+		b.log.Warn("read spam message IDs", "chat", v.ChatID, "err", err)
+		ids = []int{v.TargetMsgID}
+	}
+	seen := make(map[int]bool)
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if b.deleteSpamMessage(ctx, v.ChatID, id) {
+			b.markReplyWatchDeletedByMessage(v.ChatID, id, replyWatchDeletedBySpam)
 		}
 	}
+}
+
+func (b *Bot) deleteSpamMessage(ctx context.Context, chatID int64, id int) bool {
+	err := retryWithStop(ctx, tgBackoffs, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return b.deleteMessage(ctx, chatID, id)
+	}, definitiveTelegramRejection)
+	if isMissingDeleteTarget(err) {
+		b.log.Info("spam message already absent", "chat", chatID, "message", id)
+		return false
+	}
+	if err != nil {
+		b.log.Warn("delete spam message", "err", err, "chat", chatID, "message", id)
+		return false
+	}
+	b.log.Info("deleted spam message", "chat", chatID, "message", id)
+	return true
 }

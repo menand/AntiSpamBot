@@ -153,6 +153,7 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 		storage.SpamVote{
 			ChatID:      chatID,
 			TargetMsgID: r.MessageID,
+			Fingerprint: spamFingerprint(r),
 			AuthorID:    targetID,
 			InitiatorID: message.From.ID,
 			Prob:        100, // легаси-колонка NOT NULL, никогда не отображается
@@ -225,19 +226,6 @@ func (b *Bot) execGoldenSpamReport(message telego.Message, r *telego.Message, ta
 		Username:  r.From.Username,
 	})
 
-	// Висящую на авторе плашку снимаем: репорт золотого голоса закрыл вопрос
-	// раньше сообщества. Best effort — ошибка БД не отменяет вердикт.
-	// TakeSpamVoteByAuthor возвращает только реальные плашки (bot_msg_id > 0):
-	// синтетический замок репорта, исполняющегося прямо сейчас, трогать
-	// нельзя — его изъятие открыло бы второму репорту второй бан.
-	if botMsgID, up, terr := b.db.TakeSpamVoteByAuthor(b.runCtx, chatID, targetID); terr != nil {
-		b.log.Warn("golden report: take pending vote", "err", terr, "chat", chatID, "target", targetID)
-	} else if up && botMsgID > 0 {
-		if err := b.deleteMessage(b.runCtx, chatID, botMsgID); err != nil {
-			b.log.Debug("delete taken vote plashka", "err", err, "chat", chatID)
-		}
-	}
-
 	v := storage.SpamVote{
 		ChatID: chatID,
 		// Плашки нет — синтетическая строка-замок. bot_msg_id = -targetID:
@@ -246,12 +234,13 @@ func (b *Bot) execGoldenSpamReport(message telego.Message, r *telego.Message, ta
 		// EXISTS у PutSpamVoteOnce, а с реальными id (> 0) пересечений нет.
 		BotMsgID:    -int(targetID),
 		TargetMsgID: r.MessageID,
+		Fingerprint: spamFingerprint(r),
 		AuthorID:    targetID,
 		InitiatorID: message.From.ID,
 		Prob:        100, // легаси-колонка NOT NULL, никогда не отображается
 		CreatedAt:   time.Now(),
 	}
-	inserted, err := b.db.PutSpamVoteOnce(b.runCtx, v)
+	old, inserted, err := b.db.ClaimSpamReport(b.runCtx, &v)
 	if err != nil || !inserted {
 		// Fail-closed на ошибке БД (прецедент pending-проверки) и тихий
 		// выход проигравшего гонку: второй параллельный голден-репорт не
@@ -267,6 +256,10 @@ func (b *Bot) execGoldenSpamReport(message telego.Message, r *telego.Message, ta
 		b.sendPlain(chatID, threadOf(message), b.modReceiver(chatID, message),
 			"Этого спамера уже банят — дубль не нужен.")
 		return
+	}
+
+	if old > 0 {
+		b.deleteSpamMessage(b.runCtx, chatID, old)
 	}
 
 	// Улика владельцам до бана: revoke сотрёт сообщение вместе с форвардом.
