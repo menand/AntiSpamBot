@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // GetMeta читает служебную метку бота (таблица bot_meta); отсутствие ключа —
@@ -39,4 +40,17 @@ const messageArchiveIDKey = "message_archive_id"
 
 func (d *DB) MessageArchiveID(ctx context.Context) (string, error) {
 	return d.GetMeta(ctx, messageArchiveIDKey)
+}
+
+// ClaimAIAlert резервирует отправку до вызова Telegram. Даже при перезапуске
+// после отправки или неопределённом результате доставки не будет дубля.
+func (d *DB) ClaimAIAlert(ctx context.Context, owner int64, now time.Time) (bool, error) {
+	result, err := d.sql.ExecContext(ctx, `INSERT INTO bot_meta (key,value) VALUES (?,?)
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value
+ WHERE CAST(bot_meta.value AS INTEGER)<=?`, fmt.Sprintf("ai_alert:%d", owner), now.UnixMilli(), now.Add(-24*time.Hour).UnixMilli())
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }

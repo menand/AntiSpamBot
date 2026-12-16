@@ -308,6 +308,7 @@ func (b *Bot) Run(parent context.Context) error {
 		b.log.Info("AI spam analysis unavailable: no configured provider in AI_PROVIDER_ORDER")
 	} else {
 		// Порядок в списке = порядок цепочки classifyVerdict (AI_PROVIDER_ORDER).
+		b.goSafe("aiHealthLoop", func() { b.aiHealthLoop(b.runCtx) })
 		b.log.Info("AI spam analysis available", "providers", strings.Join(providers, ", "))
 	}
 

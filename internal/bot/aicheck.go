@@ -10,7 +10,6 @@ import (
 	"github.com/mymmrac/telego"
 	tu "github.com/mymmrac/telego/telegoutil"
 
-	"github.com/menand/AntiSpamBot/internal/config"
 	"github.com/menand/AntiSpamBot/internal/groq"
 )
 
@@ -30,14 +29,11 @@ const aiCheckFacts = "Автор: Проверка связи, всего соо
 
 const aiCheckTimeout = 15 * time.Second
 
-// runAICheck опрашивает каждого провайдера ОТДЕЛЬНО (не через classifySpam —
-// его фолбек замаскировал бы умершего первичного) и редактирует нажатое
-// сообщение меню (в нём же нарисовано «⏳…») итогом с кнопкой «Назад».
-// Запускается горутиной из меню.
-func (b *Bot) runAICheck(dmChatID int64, msgID int) {
-	providers := b.providersInOrder(config.DefaultAIProviders)
-
-	lines := make([]string, len(providers))
+// Результаты записываются по индексу в AI_PROVIDER_ORDER независимо от задержек API.
+func (b *Bot) checkAIProviders(ctx context.Context) (lines, failed []string) {
+	providers := b.aiProviders()
+	lines = make([]string, len(providers))
+	unavailable := make([]bool, len(providers))
 	done := make(chan struct{}, len(providers))
 	for i, p := range providers {
 		b.goSafe("aiCheck:"+p.name, func() {
@@ -46,21 +42,68 @@ func (b *Bot) runAICheck(dmChatID int64, msgID int) {
 				lines[i] = fmt.Sprintf("➖ %s — ключ не задан", p.name)
 				return
 			}
-			ctx, cancel := context.WithTimeout(b.runCtx, aiCheckTimeout)
+			unavailable[i] = true
+			lines[i] = "❌ " + p.name + " — проверка прервана"
+			probe, cancel := context.WithTimeout(ctx, aiCheckTimeout)
 			defer cancel()
 			start := time.Now()
-			spam, err := p.c.Classify(ctx, groq.SystemPrompt, aiCheckFacts)
-			lines[i] = formatProviderCheck(p.name, p.c.Model(), spam, time.Since(start), err)
+			spam, err := p.c.Classify(probe, groq.SystemPrompt, aiCheckFacts)
+			lines[i] = formatProviderCheck(p.name, html.EscapeString(p.c.Model()), spam, time.Since(start), err)
+			unavailable[i] = err != nil
 		})
 	}
 	for range providers {
 		<-done
 	}
-
-	text := "🔌 <b>Проверка ИИ-провайдеров</b>\n\n"
-	for _, l := range lines {
-		text += l + "\n"
+	for i, p := range providers {
+		if unavailable[i] {
+			failed = append(failed, p.name)
+		}
 	}
+	return lines, failed
+}
+
+func (b *Bot) aiHealthLoop(ctx context.Context) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			b.checkAIHealth(ctx, time.Now)
+		}
+	}
+}
+
+func (b *Bot) checkAIHealth(ctx context.Context, now func() time.Time) {
+	if ctx.Err() != nil {
+		return
+	}
+	_, failed := b.checkAIProviders(ctx)
+	if len(failed) < 2 || ctx.Err() != nil {
+		return
+	}
+	text := "⚠️ <b>Недоступны ИИ-провайдеры</b>\n" + strings.Join(failed, ", ") + "\nПовторная проверка через час."
+	for _, owner := range b.sortedOwnerIDs() {
+		claimed, err := b.db.ClaimAIAlert(ctx, owner, now())
+		if err != nil {
+			b.log.Warn("reserve AI alert", "err", err)
+			continue
+		}
+		if claimed {
+			b.sendNotificationOne(ctx, owner, text, "AI health alert", nil)
+		}
+	}
+}
+
+// runAICheck опрашивает каждого провайдера ОТДЕЛЬНО (не через classifySpam —
+// его фолбек замаскировал бы умершего первичного) и редактирует нажатое
+// сообщение меню (в нём же нарисовано «⏳…») итогом с кнопкой «Назад».
+// Запускается горутиной из меню.
+func (b *Bot) runAICheck(dmChatID int64, msgID int) {
+	lines, _ := b.checkAIProviders(b.runCtx)
+	text := "🔌 <b>Проверка ИИ-провайдеров</b>\n\n" + strings.Join(lines, "\n")
 	// Кнопка «Назад» возвращает сообщение в главное меню — результат больше не
 	// тупиковое сообщение, а такой же экран панели, как справка/статистика.
 	if _, err := b.api.EditMessageText(b.runCtx, &telego.EditMessageTextParams{
