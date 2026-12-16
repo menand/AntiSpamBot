@@ -64,7 +64,7 @@ func (b *Bot) checkAIProviders(ctx context.Context) (lines, failed []string) {
 }
 
 func (b *Bot) aiHealthLoop(ctx context.Context) {
-	ticker := time.NewTicker(time.Hour)
+	ticker := time.NewTicker(3 * time.Hour)
 	defer ticker.Stop()
 	for {
 		select {
@@ -84,7 +84,7 @@ func (b *Bot) checkAIHealth(ctx context.Context, now func() time.Time) {
 	if len(failed) < 2 || ctx.Err() != nil {
 		return
 	}
-	text := "⚠️ <b>Недоступны ИИ-провайдеры</b>\n" + strings.Join(failed, ", ") + "\nПовторная проверка через час."
+	text := "⚠️ <b>Недоступны ИИ-провайдеры</b>\n" + strings.Join(failed, ", ") + "\nПовторная проверка через 3 часа."
 	for _, owner := range b.sortedOwnerIDs() {
 		claimed, err := b.db.ClaimAIAlert(ctx, owner, now())
 		if err != nil {
