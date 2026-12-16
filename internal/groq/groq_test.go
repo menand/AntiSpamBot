@@ -149,6 +149,8 @@ func TestExtraProviders(t *testing.T) {
 		url, model string
 	}{
 		{NewCloudflare("account", "token", ""), "https://api.cloudflare.com/client/v4/accounts/account/ai/v1/chat/completions", "@cf/qwen/qwen3.8-27b"},
+		{NewZAI("token", ""), "https://api.z.ai/api/paas/v4/chat/completions", "glm-4.5-flash"},
+		{NewVercel("token", ""), "https://ai-gateway.vercel.sh/v1/chat/completions", "nvidia/nemotron-3.5-lightning-free"},
 		{NewOpenRouter("token", ""), "https://openrouter.ai/api/v1/chat/completions", "openrouter/free"},
 	} {
 		t.Run(tc.c.provider, func(t *testing.T) {

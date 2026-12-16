@@ -37,6 +37,10 @@ type Config struct {
 	CloudflareAccountID  string
 	CloudflareAPIToken   string
 	CloudflareModel      string
+	ZAIAPIKey            string
+	ZAIModel             string
+	VercelAPIKey         string
+	VercelModel          string
 	OpenRouterAPIKey     string
 	OpenRouterModel      string
 	AIProviderOrder      []string // порядок цепочки ИИ-провайдеров; пусто = по умолчанию
@@ -212,6 +216,10 @@ func Load() (*Config, error) {
 		CloudflareAccountID:  account,
 		CloudflareAPIToken:   cfToken,
 		CloudflareModel:      strings.TrimSpace(os.Getenv("CLOUDFLARE_MODEL")),
+		ZAIAPIKey:            strings.TrimSpace(os.Getenv("ZAI_API_KEY")),
+		ZAIModel:             strings.TrimSpace(os.Getenv("ZAI_MODEL")),
+		VercelAPIKey:         strings.TrimSpace(os.Getenv("VERCEL_AI_API_KEY")),
+		VercelModel:          strings.TrimSpace(os.Getenv("VERCEL_AI_MODEL")),
 		OpenRouterAPIKey:     strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")),
 		OpenRouterModel:      strings.TrimSpace(os.Getenv("OPENROUTER_MODEL")),
 		AIProviderOrder:      aiOrder,
@@ -225,7 +233,7 @@ func Load() (*Config, error) {
 }
 
 // DefaultAIProviders — порядок цепочки ИИ-провайдеров при пустом AI_PROVIDER_ORDER.
-var DefaultAIProviders = []string{"groq", "gigachat", "cloudflare", "openrouter", "gemini"}
+var DefaultAIProviders = []string{"groq", "gigachat", "cloudflare", "openrouter", "gemini", "zai", "vercel"}
 
 // parseAIProviderOrder читает AI_PROVIDER_ORDER: строгий комма-список имён
 // из DefaultAIProviders. Пустая строка = дефолт; неизвестное имя или дубликат —

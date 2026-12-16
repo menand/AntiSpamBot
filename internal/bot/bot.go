@@ -79,6 +79,8 @@ type Bot struct {
 	// запущенных проверок (chat:user) и кэш «этот юзер — админ чата» (для
 	// белого списка и золотого голоса).
 	cloudflare   llmClassifier
+	zai          llmClassifier
+	vercel       llmClassifier
 	openrouter   llmClassifier
 	groqc        llmClassifier
 	gemic        llmClassifier
@@ -162,6 +164,8 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*Bot, error) {
 		userCache:      make(map[int64]storage.UserInfo),
 		greetInput:     make(map[int64]greetInputState),
 		cloudflare:     groq.NewCloudflare(cfg.CloudflareAccountID, cfg.CloudflareAPIToken, cfg.CloudflareModel),
+		zai:            groq.NewZAI(cfg.ZAIAPIKey, cfg.ZAIModel),
+		vercel:         groq.NewVercel(cfg.VercelAPIKey, cfg.VercelModel),
 		openrouter:     groq.NewOpenRouter(cfg.OpenRouterAPIKey, cfg.OpenRouterModel),
 		groqc:          groq.New(cfg.GroqAPIKey, cfg.GroqModel),
 		gemic:          gemini.New(cfg.GeminiAPIKey, cfg.GeminiModel),

@@ -95,6 +95,20 @@ func NewCloudflare(account, token, model string) *Client {
 	return newClient("cloudflare", "https://api.cloudflare.com/client/v4/accounts/"+account+"/ai/v1/chat/completions", token, model, 512)
 }
 
+func NewZAI(key, model string) *Client {
+	if model == "" {
+		model = "glm-4.5-flash"
+	}
+	return newClient("zai", "https://api.z.ai/api/paas/v4/chat/completions", key, model, 512)
+}
+
+func NewVercel(key, model string) *Client {
+	if model == "" {
+		model = "nvidia/nemotron-3.5-lightning-free"
+	}
+	return newClient("vercel", "https://ai-gateway.vercel.sh/v1/chat/completions", key, model, 512)
+}
+
 func NewOpenRouter(key, model string) *Client {
 	if model == "" {
 		model = "openrouter/free"

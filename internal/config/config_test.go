@@ -17,6 +17,7 @@ func clearEnv(t *testing.T) {
 		"OWNER_IDS", "LOG_FILE", "CAPTCHA_DELAY_MS", "DAILY_STATS_UTC_HOUR",
 		"GROQ_API_KEY", "GROQ_MODEL",
 		"CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_MODEL", "OPENROUTER_API_KEY", "OPENROUTER_MODEL",
+		"ZAI_API_KEY", "ZAI_MODEL", "VERCEL_AI_API_KEY", "VERCEL_AI_MODEL",
 		"GEMINI_API_KEY", "GEMINI_MODEL",
 		"GIGACHAT_AUTH_KEY", "GIGACHAT_SCOPE", "GIGACHAT_MODEL",
 		"AI_PROVIDER_ORDER",
@@ -319,5 +320,22 @@ func TestLoadExtraProviders(t *testing.T) {
 	}
 	if cfg.OpenRouterAPIKey != "test" || cfg.CloudflareAPIToken != "token" || cfg.OpenRouterModel != "custom:free" || cfg.CloudflareModel != "@cf/custom" || !reflect.DeepEqual(cfg.AIProviderOrder, []string{"openrouter", "cloudflare"}) {
 		t.Fatal("provider config mismatch")
+	}
+}
+
+func TestLoadZAIAndVercel(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("BOT_TOKEN", "123:abc")
+	t.Setenv("AI_PROVIDER_ORDER", "vercel,zai")
+	t.Setenv("ZAI_API_KEY", "test-z")
+	t.Setenv("VERCEL_AI_API_KEY", "test-l")
+	t.Setenv("ZAI_MODEL", "custom-z")
+	t.Setenv("VERCEL_AI_MODEL", "custom-l")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ZAIAPIKey != "test-z" || c.VercelAPIKey != "test-l" || c.ZAIModel != "custom-z" || c.VercelModel != "custom-l" || !reflect.DeepEqual(c.AIProviderOrder, []string{"vercel", "zai"}) {
+		t.Fatal("incorrect provider config")
 	}
 }

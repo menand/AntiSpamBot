@@ -195,6 +195,8 @@ func newFlowBot(t *testing.T) (*Bot, *storage.DB, *fakeCaller) {
 		// Пустые ключи = провайдеры выключены (как без env в проде);
 		// тесты ИИ-цепочки подменяют поля фейками llmClassifier.
 		cloudflare:     groq.NewCloudflare("", "", ""),
+		zai:            groq.NewZAI("", ""),
+		vercel:         groq.NewVercel("", ""),
 		openrouter:     groq.NewOpenRouter("", ""),
 		groqc:          groq.New("", ""),
 		gemic:          gemini.New("", ""),

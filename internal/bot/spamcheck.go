@@ -268,6 +268,10 @@ func (b *Bot) providersInOrder(order []string) []aiProvider {
 		switch name {
 		case "cloudflare":
 			out = append(out, aiProvider{name: name, c: b.cloudflare})
+		case "zai":
+			out = append(out, aiProvider{name: name, c: b.zai})
+		case "vercel":
+			out = append(out, aiProvider{name: name, c: b.vercel})
 		case "openrouter":
 			out = append(out, aiProvider{name: name, c: b.openrouter})
 		case "groq":
