@@ -16,6 +16,7 @@ func clearEnv(t *testing.T) {
 		"ALLOWED_CHATS", "DB_PATH", "NEWCOMER_DAYS", "SILENT_ANNOUNCE_DAYS",
 		"OWNER_IDS", "LOG_FILE", "CAPTCHA_DELAY_MS", "DAILY_STATS_UTC_HOUR",
 		"GROQ_API_KEY", "GROQ_MODEL",
+		"CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_MODEL", "OPENROUTER_API_KEY", "OPENROUTER_MODEL",
 		"GEMINI_API_KEY", "GEMINI_MODEL",
 		"GIGACHAT_AUTH_KEY", "GIGACHAT_SCOPE", "GIGACHAT_MODEL",
 		"AI_PROVIDER_ORDER",
@@ -295,4 +296,28 @@ func TestParseBool(t *testing.T) {
 			t.Fatal("expected error for invalid bool")
 		}
 	})
+}
+
+func TestLoadExtraProviders(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("BOT_TOKEN", "123:abc")
+	t.Setenv("AI_PROVIDER_ORDER", "openrouter,cloudflare")
+	t.Setenv("CLOUDFLARE_API_TOKEN", "token")
+	for _, id := range []string{"", "../invalid"} {
+		t.Setenv("CLOUDFLARE_ACCOUNT_ID", id)
+		if _, err := Load(); err == nil {
+			t.Fatal("accepted invalid account")
+		}
+	}
+	t.Setenv("CLOUDFLARE_ACCOUNT_ID", "0123456789abcdef0123456789abcdef")
+	t.Setenv("OPENROUTER_API_KEY", "test")
+	t.Setenv("OPENROUTER_MODEL", "custom:free")
+	t.Setenv("CLOUDFLARE_MODEL", "@cf/custom")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OpenRouterAPIKey != "test" || cfg.CloudflareAPIToken != "token" || cfg.OpenRouterModel != "custom:free" || cfg.CloudflareModel != "@cf/custom" || !reflect.DeepEqual(cfg.AIProviderOrder, []string{"openrouter", "cloudflare"}) {
+		t.Fatal("provider config mismatch")
+	}
 }

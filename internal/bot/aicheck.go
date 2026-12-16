@@ -10,10 +10,11 @@ import (
 	"github.com/mymmrac/telego"
 	tu "github.com/mymmrac/telego/telegoutil"
 
+	"github.com/menand/AntiSpamBot/internal/config"
 	"github.com/menand/AntiSpamBot/internal/groq"
 )
 
-// llmClassifier — общий срез API всех LLM-клиентов (groq, gemini, gigachat):
+// llmClassifier — общий срез API всех LLM-клиентов:
 // единое объявление для цепочки фолбеков classifyVerdict и диагностики
 // aiCheck. Все клиенты удовлетворяют ему как есть (IsSpam — делегат Classify).
 type llmClassifier interface {
@@ -34,21 +35,14 @@ const aiCheckTimeout = 15 * time.Second
 // сообщение меню (в нём же нарисовано «⏳…») итогом с кнопкой «Назад».
 // Запускается горутиной из меню.
 func (b *Bot) runAICheck(dmChatID int64, msgID int) {
-	providers := []struct {
-		name string
-		c    llmClassifier
-	}{
-		{"groq", b.groqc},
-		{"gemini", b.gemic},
-		{"gigachat", b.gigac},
-	}
+	providers := b.providersInOrder(config.DefaultAIProviders)
 
 	lines := make([]string, len(providers))
 	done := make(chan struct{}, len(providers))
 	for i, p := range providers {
 		b.goSafe("aiCheck:"+p.name, func() {
 			defer func() { done <- struct{}{} }()
-			if !p.c.Enabled() {
+			if p.c == nil || !p.c.Enabled() {
 				lines[i] = fmt.Sprintf("➖ %s — ключ не задан", p.name)
 				return
 			}

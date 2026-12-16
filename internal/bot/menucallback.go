@@ -334,7 +334,7 @@ func (b *Bot) handleChatMenuCallback(ctx *th.Context, query telego.CallbackQuery
 			// screenNotice: повторное нажатие заменит прошлую отбивку, а
 			// сама панель настроек под ней останется на месте.
 			_, _ = b.sendScreen(ctx, query.Message.GetChat().ID, screenNotice,
-				"⚠️ Ни GROQ_API_KEY, ни GEMINI_API_KEY, ни GIGACHAT_AUTH_KEY не заданы на сервере — включить ИИ-антиспам нельзя.", false, nil)
+				"⚠️ Для включения ИИ-антиспама настройте хотя бы одного провайдера из AI_PROVIDER_ORDER на сервере.", false, nil)
 			return nil
 		}
 		if err := b.setSpamCheckEnabled(chatID, !s.SpamCheckEnabled); err != nil {

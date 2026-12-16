@@ -230,3 +230,22 @@ func TestSpamGateCacheInvalidation(t *testing.T) {
 		}
 	})
 }
+
+func TestCloudflareOpenRouterFallback(t *testing.T) {
+	b, _, _ := newFlowBot(t)
+	b.cfg.AIProviderOrder = []string{"cloudflare", "openrouter"}
+	b.groqc = &fakeLLM{enabled: true, spam: true}
+	if b.spamAIEnabled() {
+		t.Fatal("excluded provider enabled AI")
+	}
+	first := &fakeLLM{enabled: true, err: errors.New("rate limited")}
+	b.cloudflare = first
+	b.openrouter = &fakeLLM{enabled: true}
+	if !b.spamAIEnabled() {
+		t.Fatal("new providers disabled")
+	}
+	spam, name, err := b.classifyVerdict(t.Context(), groq.ProfileSystemPrompt, "test", testChatID, testUserID)
+	if err != nil || spam || name != "openrouter" || first.callCount() != 1 {
+		t.Fatalf("spam=%v name=%s err=%v", spam, name, err)
+	}
+}

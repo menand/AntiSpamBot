@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -33,7 +34,12 @@ type Config struct {
 	GigaChatAuthKey      string             // пусто = GigaChat выключен
 	GigaChatScope        string             // пусто = gigachat.DefaultScope
 	GigaChatModel        string             // пусто = gigachat.DefaultModel
-	AIProviderOrder      []string           // порядок цепочки ИИ-провайдеров; пусто = по умолчанию
+	CloudflareAccountID  string
+	CloudflareAPIToken   string
+	CloudflareModel      string
+	OpenRouterAPIKey     string
+	OpenRouterModel      string
+	AIProviderOrder      []string // порядок цепочки ИИ-провайдеров; пусто = по умолчанию
 
 	// Расширенный сбор статистики: хранить ли текстовый след всех сообщений
 	// обслуживаемых чатов (таблица messages + дневные zstd-архивы). Выключено
@@ -139,6 +145,13 @@ func Load() (*Config, error) {
 		return nil, errors.New("DAILY_STATS_UTC_HOUR must be 0..23")
 	}
 
+	account := strings.TrimSpace(os.Getenv("CLOUDFLARE_ACCOUNT_ID"))
+	cfToken := strings.TrimSpace(os.Getenv("CLOUDFLARE_API_TOKEN"))
+	if account != "" || cfToken != "" {
+		if _, err := hex.DecodeString(account); err != nil || len(account) != 32 || cfToken == "" {
+			return nil, errors.New("Cloudflare requires CLOUDFLARE_ACCOUNT_ID (32 hex characters) and CLOUDFLARE_API_TOKEN")
+		}
+	}
 	aiOrder, err := parseAIProviderOrder(os.Getenv("AI_PROVIDER_ORDER"))
 	if err != nil {
 		return nil, err
@@ -196,6 +209,11 @@ func Load() (*Config, error) {
 		GigaChatAuthKey:      os.Getenv("GIGACHAT_AUTH_KEY"),
 		GigaChatScope:        os.Getenv("GIGACHAT_SCOPE"),
 		GigaChatModel:        os.Getenv("GIGACHAT_MODEL"),
+		CloudflareAccountID:  account,
+		CloudflareAPIToken:   cfToken,
+		CloudflareModel:      strings.TrimSpace(os.Getenv("CLOUDFLARE_MODEL")),
+		OpenRouterAPIKey:     strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")),
+		OpenRouterModel:      strings.TrimSpace(os.Getenv("OPENROUTER_MODEL")),
 		AIProviderOrder:      aiOrder,
 
 		MessageCaptureEnabled: messageCapture,
@@ -207,7 +225,7 @@ func Load() (*Config, error) {
 }
 
 // DefaultAIProviders — порядок цепочки ИИ-провайдеров при пустом AI_PROVIDER_ORDER.
-var DefaultAIProviders = []string{"groq", "gemini", "gigachat"}
+var DefaultAIProviders = []string{"groq", "gigachat", "cloudflare", "openrouter", "gemini"}
 
 // parseAIProviderOrder читает AI_PROVIDER_ORDER: строгий комма-список имён
 // из DefaultAIProviders. Пустая строка = дефолт; неизвестное имя или дубликат —

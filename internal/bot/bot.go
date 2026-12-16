@@ -75,10 +75,11 @@ type Bot struct {
 	greetMu    sync.Mutex
 	greetInput map[int64]greetInputState
 
-	// ИИ-антиспам: Groq-клиент (первичный), Gemini (средний фолбек),
-	// GigaChat (запасной); порядок цепочки — cfg.AIProviderOrder. Дедуп
+	// Порядок ИИ-провайдеров задаёт cfg.AIProviderOrder. Дедуп
 	// запущенных проверок (chat:user) и кэш «этот юзер — админ чата» (для
 	// белого списка и золотого голоса).
+	cloudflare   llmClassifier
+	openrouter   llmClassifier
 	groqc        llmClassifier
 	gemic        llmClassifier
 	gigac        llmClassifier
@@ -160,6 +161,8 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*Bot, error) {
 		chatCache:      make(map[int64]storage.ChatInfo),
 		userCache:      make(map[int64]storage.UserInfo),
 		greetInput:     make(map[int64]greetInputState),
+		cloudflare:     groq.NewCloudflare(cfg.CloudflareAccountID, cfg.CloudflareAPIToken, cfg.CloudflareModel),
+		openrouter:     groq.NewOpenRouter(cfg.OpenRouterAPIKey, cfg.OpenRouterModel),
 		groqc:          groq.New(cfg.GroqAPIKey, cfg.GroqModel),
 		gemic:          gemini.New(cfg.GeminiAPIKey, cfg.GeminiModel),
 		gigac:          gigachat.New(cfg.GigaChatAuthKey, cfg.GigaChatScope, cfg.GigaChatModel, groq.SystemPrompt),
@@ -297,12 +300,12 @@ func (b *Bot) Run(parent context.Context) error {
 	})
 	var providers []string
 	for _, p := range b.aiProviders() {
-		if p.c.Enabled() {
+		if p.c != nil && p.c.Enabled() {
 			providers = append(providers, p.name+":"+p.c.Model())
 		}
 	}
 	if len(providers) == 0 {
-		b.log.Info("AI spam analysis unavailable: neither GROQ_API_KEY, GEMINI_API_KEY nor GIGACHAT_AUTH_KEY is set")
+		b.log.Info("AI spam analysis unavailable: no configured provider in AI_PROVIDER_ORDER")
 	} else {
 		// Порядок в списке = порядок цепочки classifyVerdict (AI_PROVIDER_ORDER).
 		b.log.Info("AI spam analysis available", "providers", strings.Join(providers, ", "))

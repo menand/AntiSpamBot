@@ -24,7 +24,7 @@ const (
 
 	defaultSpamWhitelist = 5
 
-	// spamFactsTextLimit — сколько рун текста уходит в Groq. Спам-простыни
+	// spamFactsTextLimit — сколько рун текста уходит в ИИ. Спам-простыни
 	// длиннее не делают вердикт лучше, а токены жгут.
 	spamFactsTextLimit = 1500
 
@@ -72,7 +72,12 @@ func userLabel(u telego.User) string {
 
 // spamAIEnabled — доступен ли хоть один LLM-провайдер для спам-анализа.
 func (b *Bot) spamAIEnabled() bool {
-	return b.groqc.Enabled() || b.gemic.Enabled() || b.gigac.Enabled()
+	for _, p := range b.aiProviders() {
+		if p.c != nil && p.c.Enabled() {
+			return true
+		}
+	}
+	return false
 }
 
 // spamGatesPass — общие гейты «стоит ли гнать этого юзера в LLM», от дешёвого
@@ -189,7 +194,7 @@ func (b *Bot) runSpamCheck(gateCtx context.Context, message telego.Message, s st
 	facts := buildSpamFacts(message, memberFor, msgTotal)
 
 	// Бюджет на всю цепочку провайдеров (два круга: 3 с + 15 с на провайдер,
-	// 3 провайдера = 54 с худший случай; берём с запасом).
+	// медленный круг ограничен оставшимся временем).
 	ctx, cancel := context.WithTimeout(gateCtx, 60*time.Second)
 	defer cancel()
 	spam, provider, err := b.classifySpam(ctx, chatID, user.ID, facts)
@@ -254,9 +259,17 @@ func (b *Bot) aiProviders() []aiProvider {
 	if len(order) == 0 {
 		order = config.DefaultAIProviders
 	}
+	return b.providersInOrder(order)
+}
+
+func (b *Bot) providersInOrder(order []string) []aiProvider {
 	out := make([]aiProvider, 0, len(order))
 	for _, name := range order {
 		switch name {
+		case "cloudflare":
+			out = append(out, aiProvider{name: name, c: b.cloudflare})
+		case "openrouter":
+			out = append(out, aiProvider{name: name, c: b.openrouter})
 		case "groq":
 			out = append(out, aiProvider{name: "groq", c: b.groqc})
 		case "gemini":
@@ -273,7 +286,7 @@ func (b *Bot) aiProviders() []aiProvider {
 }
 
 // classifyVerdict гоняет факты по цепочке провайдеров в порядке
-// cfg.AIProviderOrder (по умолчанию groq → gemini → gigachat) с заданным
+// cfg.AIProviderOrder с заданным
 // системным промптом (спам-чек сообщений и профиль-чек различаются только
 // им). Двухкруговая стратегия:
 //  1. Быстрый круг: каждый провайдер получает 3 с — ловит мгновенные ответы
@@ -287,7 +300,7 @@ func (b *Bot) classifyVerdict(ctx context.Context, system, facts string, chatID,
 	providers := b.aiProviders()
 	var enabled []aiProvider
 	for _, p := range providers {
-		if p.c.Enabled() {
+		if p.c != nil && p.c.Enabled() {
 			enabled = append(enabled, p)
 		}
 	}

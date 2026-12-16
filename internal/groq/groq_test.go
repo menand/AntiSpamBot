@@ -139,3 +139,34 @@ func TestDisabledWithoutKey(t *testing.T) {
 		t.Fatal("non-empty key must mean enabled")
 	}
 }
+
+func TestExtraProviders(t *testing.T) {
+	if NewCloudflare("", "key", "").Enabled() || NewOpenRouter("", "").Enabled() {
+		t.Fatal("missing credentials")
+	}
+	for _, tc := range []struct {
+		c          *Client
+		url, model string
+	}{
+		{NewCloudflare("account", "token", ""), "https://api.cloudflare.com/client/v4/accounts/account/ai/v1/chat/completions", "@cf/qwen/qwen3.8-27b"},
+		{NewOpenRouter("token", ""), "https://openrouter.ai/api/v1/chat/completions", "openrouter/free"},
+	} {
+		t.Run(tc.c.provider, func(t *testing.T) {
+			if !tc.c.Enabled() || tc.c.endpoint != tc.url || tc.c.Model() != tc.model {
+				t.Fatal("provider defaults")
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req chatRequest
+				if r.Header.Get("Authorization") != "Bearer token" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != tc.model || len(req.Messages) != 2 || req.Messages[0].Content != ProfileSystemPrompt {
+					t.Error("wrong request")
+				}
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"OK"}}]}`))
+			}))
+			defer srv.Close()
+			tc.c.endpoint = srv.URL
+			if spam, err := tc.c.Classify(t.Context(), ProfileSystemPrompt, "test"); err != nil || spam {
+				t.Fatalf("spam=%v err=%v", spam, err)
+			}
+		})
+	}
+}
