@@ -55,6 +55,16 @@ func TestBaseDigestsSelectOnlyAMD64(t *testing.T) {
 	if err != nil || changed == after || !strings.Contains(changed, "alpine="+digest("f")) || !strings.Contains(changed, "alpine_context=alpine:3.24=docker-image://alpine:3.24@"+digest("f")) {
 		t.Fatalf("amd64 change must select and pin the new manifest: %v\n%s", err, changed)
 	}
+	write(filepath.Join(bin, "docker"), `#!/bin/sh
+case "$*" in
+  *mirror.gcr.io/library/golang:1.27-alpine) cat "$FIXTURES/go.json";;
+  *mirror.gcr.io/library/alpine:3.24) cat "$FIXTURES/alpine.json";;
+  *) exit 1;;
+esac
+`)
+	if out, err := run(); err != nil || !strings.Contains(out, "alpine_context=alpine:3.24=docker-image://mirror.gcr.io/library/alpine:3.24@"+digest("f")) || !strings.Contains(out, "golang_context=golang:1.27-alpine=docker-image://mirror.gcr.io/library/golang:1.27-alpine@"+digest("a")) {
+		t.Fatalf("mirror must pin the selected manifests: %v %s", err, out)
+	}
 	write(filepath.Join(dir, "alpine.json"), `{"manifests":[{"digest":"sha256:bad","platform":{"os":"linux","architecture":"riscv64"}}]}`)
 	if out, err := run(); err == nil {
 		t.Fatalf("missing amd64 must fail closed: %s", out)

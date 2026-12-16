@@ -36,7 +36,10 @@ jobs:
       - name: Check Alpine version probe with Docker
         run: |
           ALPINE=$(awk '/^FROM alpine/{print $2; exit}' Dockerfile)
-          printf '%s\n' "FROM $ALPINE" 'USER 10001' 'VOLUME ["/data"]' | docker build -t antispam-alpine-probe -
+          build_probe() {
+            printf '%s\n' "FROM $1" 'USER 10001' 'VOLUME ["/data"]' | docker build -t antispam-alpine-probe -
+          }
+          build_probe "$ALPINE" || build_probe "mirror.gcr.io/library/$ALPINE"
           source scripts/deploy-notify.sh
           version=$(alpine_version antispam-alpine-probe)
           test "$version" != неизвестна
@@ -52,7 +55,10 @@ jobs:
         run: |
           changed=$(git diff --name-only HEAD^1 HEAD -- Dockerfile .dockerignore .github/workflows/ci.yml)
           if [ -n "$changed" ]; then
-            docker build --platform linux/amd64 .
+            bases=$(bash scripts/base-digests.sh)
+            docker build --platform linux/amd64 \
+              --build-context "$(sed -n 's/^golang_context=//p' <<< "$bases")" \
+              --build-context "$(sed -n 's/^alpine_context=//p' <<< "$bases")" .
           fi
 
   # Прод-образ: собирается ТОЛЬКО после зелёных тестов и только на push в
@@ -83,6 +89,11 @@ jobs:
       - id: ver
         run: echo "version=$(git describe --tags --always)" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - id: bases
         # Теги баз читаем из Dockerfile, а не хардкодим: dependabot меняет
         # только Dockerfile, и хардкод здесь ослеплял дозор после бампа 1.26→1.27.
@@ -126,6 +137,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
