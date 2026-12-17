@@ -17,6 +17,7 @@ type UserInfo struct {
 }
 
 type MessageRecord struct {
+	MessageCount    int           // Номер сообщения автора в чате на момент записи.
 	Silence         time.Duration // время с last_message_at или members.joined_at
 	HasBaseline     bool          // false = нет надёжного baseline для вычисления тишины
 	WasFirstMessage bool          // true, если это первое сообщение юзера в этом чате
@@ -38,8 +39,8 @@ func (d *DB) RecordMessage(ctx context.Context, chatID, userID int64, at time.Ti
 
 	var firstMsg, lastMsg sql.NullInt64
 	err = tx.QueryRowContext(ctx,
-		`SELECT first_message_at, last_message_at FROM user_activity WHERE chat_id = ? AND user_id = ?`,
-		chatID, userID).Scan(&firstMsg, &lastMsg)
+		`SELECT first_message_at, last_message_at, message_count FROM user_activity WHERE chat_id = ? AND user_id = ?`,
+		chatID, userID).Scan(&firstMsg, &lastMsg, &mr.MessageCount)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return mr, fmt.Errorf("query user_activity: %w", err)
 	}
@@ -85,6 +86,7 @@ func (d *DB) RecordMessage(ctx context.Context, chatID, userID int64, at time.Ti
 	if err := tx.Commit(); err != nil {
 		return mr, fmt.Errorf("commit: %w", err)
 	}
+	mr.MessageCount++
 	return mr, nil
 }
 

@@ -150,7 +150,7 @@ func (b *Bot) handleGroupMessage(ctx *th.Context, message telego.Message) error 
 		return nil
 	}
 	b.maybeAnnounceReturn(ctx, message, user, rec)
-	b.maybeSpamCheck(message)
+	b.maybeSpamCheck(message, rec.MessageCount)
 	return nil
 }
 
@@ -243,7 +243,7 @@ func (b *Bot) handleEditedGroupMessage(ctx *th.Context, message telego.Message) 
 	// (kind='edit') — оригинальное сообщение уже записано при отправке, обе
 	// версии связаны общим tg_msg_id. Стоит ДО бюджет-предохранителя LLM:
 	// захват не зависит от квоты ИИ, и серия быстрых правок не должна теряться
-	// из-за editCheckCooldown / уже идущей проверки.
+	// из-за editCheckCooldown.
 	b.captureMessage(&message, "edit")
 	// Наблюдаемый ответ на приветствие отредактировали — отчёт «было → стало»
 	// уходит сразу, независимо от reply-wait-фильтра: правка уже прошедшего
@@ -262,10 +262,8 @@ func (b *Bot) handleEditedGroupMessage(ctx *th.Context, message telego.Message) 
 	// трейд-офф против выжигания квоты.
 	k := chatUser{message.Chat.ID, message.From.ID}
 	b.spamMu.Lock()
-	if _, busy := b.spamInflight[k]; busy {
-		// Проверка этого юзера уже в полёте (секунды LLM-вызова): правку
-		// пропускаем, но кулдаун НЕ жжём — иначе правка, попавшая в это
-		// окно, блокировала бы перепроверку на весь editCheckCooldown.
+	// Обновление ожидающей версии не требует нового запроса и не тратит кулдаун.
+	if b.updateQueuedSpamMessage(k, message) {
 		b.spamMu.Unlock()
 		return nil
 	}
@@ -276,7 +274,7 @@ func (b *Bot) handleEditedGroupMessage(ctx *th.Context, message telego.Message) 
 	}
 	b.editChecked[k] = time.Now()
 	b.spamMu.Unlock()
-	b.maybeSpamCheck(message)
+	b.maybeSpamCheck(message, 0)
 	return nil
 }
 

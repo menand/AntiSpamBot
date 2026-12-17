@@ -210,7 +210,7 @@ func TestSpamGateCacheInvalidation(t *testing.T) {
 		if err := db.Close(); err != nil {
 			t.Fatal(err)
 		}
-		b.maybeSpamCheck(msg) // должен выйти по кэшу без похода в БД и паник
+		b.maybeSpamCheck(msg, 0) // должен выйти по кэшу без похода в БД и паник
 	})
 
 	t.Run("позитив кэшируется", func(t *testing.T) {

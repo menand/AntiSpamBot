@@ -75,18 +75,18 @@ type Bot struct {
 	greetMu    sync.Mutex
 	greetInput map[int64]greetInputState
 
-	// Порядок ИИ-провайдеров задаёт cfg.AIProviderOrder. Дедуп
-	// запущенных проверок (chat:user) и кэш «этот юзер — админ чата» (для
-	// белого списка и золотого голоса).
-	cloudflare   llmClassifier
-	zai          llmClassifier
-	vercel       llmClassifier
-	openrouter   llmClassifier
-	groqc        llmClassifier
-	gemic        llmClassifier
-	gigac        llmClassifier
-	spamMu       sync.Mutex
-	spamInflight map[chatUser]struct{}
+	// Порядок ИИ-провайдеров задаёт cfg.AIProviderOrder.
+	cloudflare llmClassifier
+	zai        llmClassifier
+	vercel     llmClassifier
+	openrouter llmClassifier
+	groqc      llmClassifier
+	gemic      llmClassifier
+	gigac      llmClassifier
+	spamMu     sync.Mutex
+	// Наличие ключа означает активную проверку профиля или сообщения.
+	// В срезе только ожидающие сообщения в порядке поступления.
+	spamInflight map[chatUser][]*queuedSpamMessage
 	rights       memberRightsQueue
 	// Кэш флага и контекста ИИ-проверок чата. Выключение отменяет
 	// текущий контекст, включая запасные попытки цепочки провайдеров.
@@ -170,7 +170,7 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*Bot, error) {
 		groqc:          groq.New(cfg.GroqAPIKey, cfg.GroqModel),
 		gemic:          gemini.New(cfg.GeminiAPIKey, cfg.GeminiModel),
 		gigac:          gigachat.New(cfg.GigaChatAuthKey, cfg.GigaChatScope, cfg.GigaChatModel, groq.SystemPrompt),
-		spamInflight:   make(map[chatUser]struct{}),
+		spamInflight:   make(map[chatUser][]*queuedSpamMessage),
 		editChecked:    make(map[chatUser]time.Time),
 		profileChecked: make(map[int64]time.Time),
 		digestSent:     make(map[int64]string),

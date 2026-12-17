@@ -86,12 +86,17 @@ func (b *Bot) spamAIEnabled() bool {
 // (иначе две копии модели доверия разъехались бы). skip=true — пропустить;
 // total — пер-чатовое число сообщений юзера (спам-чек кладёт его в факты LLM).
 // s.SpamCheckEnabled вызывающий проверяет сам (у путей разный ранний выход).
-func (b *Bot) spamGatesPass(chatID, userID int64, s storage.ChatSettings) (total int, skip bool) {
+func (b *Bot) spamGatesPass(chatID, userID int64, s storage.ChatSettings, total int) (int, bool) {
 	wl := effectiveSpamWhitelist(s)
-	total, err := b.db.UserMessageTotal(b.runCtx, chatID, userID)
-	if err != nil {
-		b.log.Warn("spam gates: message total", "err", err, "chat", chatID, "user", userID)
-		return 0, true
+	// Для новых сообщений берём номер из транзакции RecordMessage: параллельные
+	// апдейты одной пачки могут уже успеть довести счётчик до белого списка.
+	if total == 0 { // Проверка профиля или правки.
+		var err error
+		total, err = b.db.UserMessageTotal(b.runCtx, chatID, userID)
+		if err != nil {
+			b.log.Warn("spam gates: message total", "err", err, "chat", chatID, "user", userID)
+			return 0, true
+		}
 	}
 	if total > wl {
 		return total, true
@@ -108,29 +113,46 @@ func (b *Bot) spamGatesPass(chatID, userID int64, s storage.ChatSettings) (total
 		return 0, true
 	}
 	for cid, n := range totals {
-		if n > wl && b.chatAllowed(cid) && b.chatApproved(cid) {
+		if cid != chatID && n > wl && b.chatServiceable(cid) {
 			return total, true
 		}
 	}
 	if b.isOwner(userID) || b.isChatAdminCached(b.runCtx, chatID, userID) {
 		return total, true
 	}
-	// Дополнительные сообщения уже учтены в TrackSpamMessage.
 	pending, err := b.db.HasPendingVoteForAuthor(b.runCtx, chatID, userID)
 	if err != nil {
 		b.log.Warn("spam gates: pending vote", "err", err, "chat", chatID, "user", userID)
 		return total, true
 	}
-	if pending {
-		return total, true
+	return total, pending
+}
+
+type queuedSpamMessage struct {
+	ctx     context.Context
+	message telego.Message
+	total   int // Снимок при поступлении: шестое сообщение не отменяет проверку первых пяти.
+}
+
+// updateQueuedSpamMessage вызывается под spamMu. При параллельной доставке
+// оригинал может прийти уже после правки. Сохраняем место и счётчик сообщения.
+func (b *Bot) updateQueuedSpamMessage(k chatUser, message telego.Message) bool {
+	for _, queued := range b.spamInflight[k] {
+		if queued.message.MessageID != message.MessageID || queued.ctx.Err() != nil {
+			continue
+		}
+		if message.EditDate >= queued.message.EditDate {
+			queued.message = message
+		}
+		return true
 	}
-	return total, false
+	return false
 }
 
 // maybeSpamCheck — хук в конце handleGroupMessage. Решает, надо ли гнать
 // сообщение в LLM, и если да — делает это асинхронно (запрос в хендлере
 // заблокировал бы обработку апдейтов).
-func (b *Bot) maybeSpamCheck(message telego.Message) {
+func (b *Bot) maybeSpamCheck(message telego.Message, total int) {
 	if !b.spamAIEnabled() || message.From == nil {
 		return
 	}
@@ -151,27 +173,65 @@ func (b *Bot) maybeSpamCheck(message telego.Message) {
 	if !s.SpamCheckEnabled || gate.ctx.Err() != nil {
 		return
 	}
-	total, skip := b.spamGatesPass(chatID, user.ID, s)
+	total, skip := b.spamGatesPass(chatID, user.ID, s, total)
 	if skip {
 		return
 	}
-	// Дедуп параллельных сообщений того же автора, пока первичный провайдер думает.
 	k := chatUser{chatID, user.ID}
 	b.spamMu.Lock()
-	if _, busy := b.spamInflight[k]; busy {
+	if queue, busy := b.spamInflight[k]; busy {
+		if gate.ctx.Err() == nil && !b.updateQueuedSpamMessage(k, message) {
+			b.spamInflight[k] = append(queue, &queuedSpamMessage{gate.ctx, message, total})
+		}
 		b.spamMu.Unlock()
 		return
 	}
-	b.spamInflight[k] = struct{}{}
+	b.spamInflight[k] = nil
 	b.spamMu.Unlock()
 
 	b.goSafe("runSpamCheck", func() {
-		defer func() {
-			b.spamMu.Lock()
-			delete(b.spamInflight, k)
-			b.spamMu.Unlock()
-		}()
+		defer b.nextSpamCheck(k)
 		b.runSpamCheck(gate.ctx, message, s, total)
+	})
+}
+
+// nextSpamCheck передаёт очередь следующей проверке даже при панике в предыдущей.
+// Выбор следующего сообщения и освобождение ключа атомарны относительно приёма.
+func (b *Bot) nextSpamCheck(k chatUser) {
+	b.spamMu.Lock()
+	queue := b.spamInflight[k]
+	for len(queue) > 0 && queue[0].ctx.Err() != nil {
+		queue[0] = nil
+		queue = queue[1:]
+	}
+	if len(queue) == 0 {
+		delete(b.spamInflight, k)
+		b.spamMu.Unlock()
+		return
+	}
+	next := queue[0]
+	queue[0] = nil
+	b.spamInflight[k] = queue[1:]
+	b.spamMu.Unlock()
+
+	b.goSafe("queuedSpamCheck", func() {
+		defer b.nextSpamCheck(k)
+		if next.ctx.Err() != nil || !b.chatServiceable(k.chatID) {
+			return
+		}
+		s, err := b.db.GetChatSettings(next.ctx, k.chatID)
+		if err != nil {
+			b.log.Warn("queued spam check settings", "err", err, "chat", k.chatID)
+			return
+		}
+		if !s.SpamCheckEnabled {
+			return
+		}
+		// Пока ждали, могла появиться плашка или измениться роль автора.
+		total, skip := b.spamGatesPass(k.chatID, k.userID, s, next.total)
+		if !skip {
+			b.runSpamCheck(next.ctx, next.message, s, total)
+		}
 	})
 }
 

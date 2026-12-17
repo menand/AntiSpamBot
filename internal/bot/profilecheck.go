@@ -47,7 +47,7 @@ func (b *Bot) maybeProfileCheck(chatID, userID int64, threadID int) {
 	}
 	// Те же гейты доверия, что у спам-чека сообщений (перезашедший старожил
 	// не проверяется) — общий предикат, чтобы модели не разъехались.
-	if _, skip := b.spamGatesPass(chatID, userID, s); skip {
+	if _, skip := b.spamGatesPass(chatID, userID, s, 0); skip {
 		return
 	}
 	// Перезаходной кулдаун (пер-юзер глобально: вопрос задаётся про
@@ -60,27 +60,20 @@ func (b *Bot) maybeProfileCheck(chatID, userID int64, threadID int) {
 		b.log.Debug("profile check skipped: cooldown", "chat", chatID, "user", userID)
 		return
 	}
-	b.spamMu.Unlock()
-
 	// Общий inflight-ключ со спам-чеком сообщений: один вопрос «банить ли X»
 	// за раз.
 	k := chatUser{chatID, userID}
-	b.spamMu.Lock()
 	if _, busy := b.spamInflight[k]; busy {
 		b.spamMu.Unlock()
 		b.log.Debug("profile check skipped: inflight busy", "chat", chatID, "user", userID)
 		return
 	}
-	b.spamInflight[k] = struct{}{}
+	b.spamInflight[k] = nil
 	b.profileChecked[userID] = time.Now()
 	b.spamMu.Unlock()
 
 	b.goSafe("runProfileCheck", func() {
-		defer func() {
-			b.spamMu.Lock()
-			delete(b.spamInflight, k)
-			b.spamMu.Unlock()
-		}()
+		defer b.nextSpamCheck(k)
 		b.runProfileCheck(gate.ctx, chatID, userID, threadID, s)
 	})
 }
