@@ -259,9 +259,9 @@ func (b *Bot) reconcileAdmissions(ctx context.Context) {
 
 func (b *Bot) reportCaptchaSaveError(ctx *th.Context, query telego.CallbackQuery, err error) {
 	b.log.Warn("save captcha admission", "err", err)
-	message := "Не удалось сохранить ответ. Попробуйте ещё раз."
+	message := "Не удалось сохранить ответ. Попробуй ещё раз."
 	if errors.Is(err, errMuteUnconfirmed) {
-		message = "Бот сверяет решение администратора о муте."
+		message = "Проверяю, назначил ли администратор мьют."
 	}
 	_ = b.api.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(message).WithShowAlert())
 }
@@ -309,7 +309,7 @@ func (b *Bot) execPersistentUnmod(action string, chatID, userID int64) (string, 
 	}
 	defer unlock()
 	if err := b.checkManualMute(ctx, chatID, userID); err != nil {
-		return "Бот сверяет предыдущий мут. Повторите команду после сверки.", err
+		return "Я ещё проверяю, действует ли предыдущий мьют. Повтори команду чуть позже.", err
 	}
 	row, err := b.prepareManualAdmission(ctx, action, chatID, userID, 0, nil)
 	if err != nil {
@@ -320,12 +320,12 @@ func (b *Bot) execPersistentUnmod(action string, chatID, userID int64) (string, 
 			return "Разбан подтверждён. Снятие ограничений ещё не подтверждено, бот повторит запрос.", err
 		}
 		if action == storage.AdmissionWhitelist {
-			return "Доверие сохранено. Бот повторит разбан и проверку ограничений.", err
+			return "Участник добавлен в список доверенных. Я ещё раз попробую снять бан и проверю ограничения.", err
 		}
 		return admissionPendingText, err
 	}
 	if action == storage.AdmissionWhitelist {
-		return "🤝 " + b.mentionFor(userID) + " в доверенных — войдёт без капчи.", nil
+		return "🤝 " + b.mentionFor(userID) + " теперь в списке доверенных и сможет войти без капчи.", nil
 	}
 	return "♻️ " + b.mentionFor(userID) + " разбанен — может зайти заново.", nil
 }

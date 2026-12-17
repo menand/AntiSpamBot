@@ -34,8 +34,8 @@ func (b *Bot) handleLogsCommand(ctx *th.Context, message telego.Message) error {
 	}
 	if b.cfg.LogFile == "" {
 		notice("LOG_FILE не задан в настройках — бот не пишет логи в файл. "+
-			"Для Docker compose он обычно выставляется автоматически в <code>/data/bot.log</code>. "+
-			"Если ты деплоишь вручную — укажи <code>LOG_FILE=/path/to/bot.log</code> в окружении.", true)
+			"В Docker Compose обычно используется путь <code>/data/bot.log</code>. "+
+			"Если запускаешь бота вручную, укажи <code>LOG_FILE=/path/to/bot.log</code> в окружении.", true)
 		return nil
 	}
 
@@ -48,7 +48,7 @@ func (b *Bot) handleLogsCommand(ctx *th.Context, message telego.Message) error {
 
 	info, err := file.Stat()
 	if err != nil {
-		notice(fmt.Sprintf("stat лог-файла упал: %v", err), false)
+		notice(fmt.Sprintf("Не удалось получить сведения о лог-файле: %v", err), false)
 		return nil
 	}
 	if info.Size() == 0 {
@@ -57,8 +57,8 @@ func (b *Bot) handleLogsCommand(ctx *th.Context, message telego.Message) error {
 	}
 	if info.Size() > maxLogUploadBytes {
 		notice(fmt.Sprintf(
-			"Файл лога больше 50 МБ (%.1f МБ) — Telegram не даёт отправить ботом такой размер. "+
-				"Файл автоматически ротируется при 10 МБ; попробуй позже или забери с VDS вручную.",
+			"Размер лог-файла (%.1f МБ) превышает лимит Telegram для ботов (50 МБ). "+
+				"Попробуй позже или скачай файл с сервера вручную.",
 			float64(info.Size())/1024/1024), false)
 		return nil
 	}

@@ -365,7 +365,7 @@ func TestWelcomeTooLongRePrompt(t *testing.T) {
 	}
 	bodies := fc.callBodies("sendMessage")
 	if len(bodies) != 1 ||
-		!strings.Contains(bodies[0], "Слишком длинно") ||
+		!strings.Contains(bodies[0], "В тексте больше 500 символов.") ||
 		!strings.Contains(bodies[0], "Пришли мне текст приветствия") {
 		t.Fatalf("bodies = %v, want a too-long re-prompt with the full prompt", bodies)
 	}

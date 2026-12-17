@@ -585,14 +585,14 @@ func captchaPhotoCaption(stage int, mention string, minutes int) string {
 	switch stage {
 	case 2:
 		return fmt.Sprintf("⏳ %s, напоминаю: капча ещё не пройдена.\n"+
-			"Выбери эмодзи, наиболее похожее на картинку, в течение %s.",
+			"В течение %s выбери эмодзи, который больше всего похож на картинку.",
 			mention, minutesGen(minutes))
 	case 3:
 		return fmt.Sprintf("⚠️ ПОСЛЕДНЕЕ ПРЕДУПРЕЖДЕНИЕ, %s!\n"+
-			"Выбери эмодзи, наиболее похожее на картинку, — через %s тебя исключат из чата.",
+			"Выбери эмодзи, который больше всего похож на картинку. Иначе через %s тебя исключат из чата.",
 			mention, minutesAcc(minutes))
 	default:
-		return fmt.Sprintf("Привет, %s!\nДля защиты от спама выбери эмодзи, наиболее похожее на картинку, в течение %s.",
+		return fmt.Sprintf("Привет, %s!\nВ течение %s выбери эмодзи, который больше всего похож на картинку.",
 			mention, minutesGen(minutes))
 	}
 }

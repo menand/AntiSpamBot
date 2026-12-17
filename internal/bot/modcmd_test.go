@@ -13,6 +13,40 @@ import (
 	"github.com/menand/AntiSpamBot/internal/storage"
 )
 
+func TestMissingModTargetReplies(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		handle  func(*Bot, *th.Context, telego.Message) error
+		want    string
+	}{
+		{"/ban", (*Bot).handleBanCommand, "Не понял, кого забанить."},
+		{"/kick", (*Bot).handleKickCommand, "Не понял, кого кикнуть."},
+		{"/mute 30", (*Bot).handleMuteCommand, "Не понял, кому запретить писать."},
+		{"/trust", (*Bot).handleTrustCommand, "Не понял, с кого снять карантин."},
+		{"/info", (*Bot).handleGroupInfoCommand, "Не понял, о ком показать информацию."},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			b, db, fc := newFlowBot(t)
+			serviceableChat(t, b, db, testChatID)
+			b.cfg.OwnerIDs = map[int64]struct{}{9: {}}
+			msg := telego.Message{
+				MessageID: 11,
+				Chat:      telego.Chat{ID: testChatID, Type: telego.ChatTypeSupergroup},
+				From:      &telego.User{ID: 9},
+				Text:      tc.command,
+			}
+			if err := tc.handle(b, nil, msg); err != nil {
+				t.Fatal(err)
+			}
+			sent := fc.callBodies("sendMessage")
+			if len(sent) != 1 || !strings.Contains(sent[0], tc.want+" Ответь командой") ||
+				!strings.Contains(sent[0], "@username") {
+				t.Fatalf("ожидалась подсказка %q, получено %v", tc.want, sent)
+			}
+		})
+	}
+}
+
 // TestModTailSurvivesDeadHandlerCtx — SIGTERM посреди модерации: handler-ctx
 // уже мёртв, но карательный хвост исполняется на liveCtx (runCtx, пока жив;
 // иначе — свежий detached-бюджет). Транзиентный сбой бана переживается

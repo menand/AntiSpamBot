@@ -110,7 +110,7 @@ func (b *Bot) handleOwnerDMReply(ctx context.Context, message telego.Message) bo
 		b.log.Warn("owner dm link", "err", err,
 			"owner", message.From.ID, "dm", message.ReplyToMessage.MessageID)
 		b.ownerDMNotice(ctx, dmChatID,
-			"⚠️ Не смог прочитать, к какому чату относится ответ, — ничего не отправил. Попробуй ещё раз.")
+			"⚠️ Не смог определить, в какой чат отправить ответ. Ничего не отправил. Попробуй ещё раз.")
 		return true
 	}
 	if !ok {
@@ -129,7 +129,7 @@ func (b *Bot) handleOwnerDMReply(ctx context.Context, message telego.Message) bo
 		if message.ReplyToMessage.From != nil &&
 			message.ReplyToMessage.From.ID == b.me.ID {
 			b.ownerDMNotice(ctx, dmChatID,
-				"↩️ Не знаю, в какой чат это опубликовать: связка с этим сообщением устарела или не сохранилась. Ответь на свежее уведомление.")
+				"↩️ Не знаю, где опубликовать ответ. Привязка сообщения к чату устарела или не сохранилась. Ответь на свежее уведомление.")
 			return true
 		}
 		return false
@@ -142,7 +142,7 @@ func (b *Bot) handleOwnerDMReply(ctx context.Context, message telego.Message) bo
 	}
 	if text == "" {
 		b.ownerDMNotice(ctx, dmChatID,
-			"⚠️ Публикую только текст: пришли ответ словами (стикеры и медиа не переношу).")
+			"⚠️ Я могу отправить только текст. Напиши ответ без стикеров и вложений.")
 		return true
 	}
 	// Зарегистрированные команды сюда не доходят — их матчат свои хендлеры
@@ -155,7 +155,7 @@ func (b *Bot) handleOwnerDMReply(ctx context.Context, message telego.Message) bo
 	}
 	if utf16Units(text) > ownerDMMessageLimit {
 		b.ownerDMNotice(ctx, dmChatID,
-			"⚠️ Ответ длиннее лимита Telegram (4096 символов) — сократи и пришли ещё раз.")
+			"⚠️ В ответе больше 4096 символов. Сократи его и пришли ещё раз.")
 		return true
 	}
 
@@ -339,7 +339,7 @@ func ownerSendFailureReason(err error) string {
 	d := strings.ToLower(apiErr.Description)
 	switch {
 	case strings.Contains(d, "message is too long"):
-		return "текст длиннее лимита Telegram (4096 символов)"
+		return "в тексте больше 4096 символов"
 	case strings.Contains(d, "topic_closed"), strings.Contains(d, "topic closed"):
 		return "топик закрыт"
 	case strings.Contains(d, "not enough rights"), strings.Contains(d, "have no rights"),

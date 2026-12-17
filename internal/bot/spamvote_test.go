@@ -369,7 +369,7 @@ func TestSpamReportTrustGateFailClosed(t *testing.T) {
 		t.Fatalf("DB failure must not ban (banChatMember=%d)", n)
 	}
 	for _, body := range fc.callBodies("sendMessage") {
-		if strings.Contains(body, "Репорт:") {
+		if strings.Contains(body, "Жалоба:") || strings.Contains(body, "sv:1") {
 			t.Fatalf("DB failure must fail CLOSED — плашка не создаётся:\n%s", body)
 		}
 	}

@@ -22,6 +22,9 @@ const telegramServiceUserID = 777000
 // админы; его From в chat_member означает руку человека, не автоматику.
 const groupAnonymousBotID int64 = 1087968824
 
+// channelBotID — подставной отправитель сообщений от имени канала (Channel_Bot).
+const channelBotID int64 = 136817688
+
 func (b *Bot) handleChatMember(ctx *th.Context, update telego.Update) error {
 	upd := update.ChatMember
 	if upd == nil {
@@ -52,6 +55,7 @@ func (b *Bot) handleChatMember(ctx *th.Context, update telego.Update) error {
 		return nil
 	}
 	if user.IsBot {
+		b.rememberChatBot(user)
 		return nil
 	}
 	if b.me != nil && user.ID == b.me.ID {

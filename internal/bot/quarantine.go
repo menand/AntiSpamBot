@@ -288,7 +288,7 @@ func (b *Bot) censorQuarantineMessage(m *telego.Message, e quarantineEntry) {
 	// ClaimWarned пропускает всех, кроме единственного победителя.
 	if !e.Warned && b.quar.ClaimWarned(chatID, userID) {
 		notice := tu.Message(tu.ID(chatID),
-			"🧫 Ты в карантине: пока можно только писать текст — без ссылок и пересылок.\nСообщение удалено.").
+			"🧫 Ты на карантине. Пока можно отправлять только текст без ссылок и пересылок.\nСообщение удалено.").
 			WithEphemeralMessageParameters(&telego.EphemeralMessageParameters{ReceiverUserID: int(userID)})
 		// В топике (форум-супергруппа) пояснение обязано лечь в тот же топик,
 		// где было нарушение, — иначе оно уйдёт в General.

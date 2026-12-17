@@ -11,6 +11,8 @@ import (
 	"github.com/menand/AntiSpamBot/internal/storage"
 )
 
+const spamTargetHint = "Ответь командой /spam на сообщение участника или на моё приветствие для него."
+
 // handleSpamCommand — /spam реплаем на сообщение: народный репорт. Плашку с
 // кнопками «Да, спам»/«Нет, не спам» может поднять ЛЮБОЙ участник с историей
 // сообщений в этом чате (тот же порог доверия, что у голосующих), дальше
@@ -36,8 +38,7 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 	// служебные фильтры, не будем: живой админ заслуживает объяснения.
 	if sc := message.SenderChat; sc != nil && sc.ID == chatID {
 		b.refuseAndDelete(ctx, message,
-			"Репорты от имени чата не принимаются — напишите от своего имени: "+
-				"репорт админа банит спамера сразу.")
+			"Отправь /spam от своего имени. По жалобе админа я сразу баню спамера.")
 		return nil
 	}
 	// Боты, «Telegram» и автофорварды команд не пишут (их From серверно
@@ -49,9 +50,7 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 
 	r := message.ReplyToMessage
 	if r == nil || r.ForumTopicCreated != nil {
-		b.refuseAndDelete(ctx, message,
-			"Репорт работает реплаем: ответь /spam на сообщение спамера "+
-				"или на моё приветствие о нём.")
+		b.refuseAndDelete(ctx, message, spamTargetHint)
 		return nil
 	}
 
@@ -60,8 +59,7 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 		targetID, ok := b.resolveReportTarget(chatID, r)
 		if !ok {
 			b.refuseAndDelete(ctx, message,
-				"Не понял, кого репортишь. Ответь командой на сообщение юзера "+
-					"или на моё приветствие о нём.")
+				"Не понял, на кого ты жалуешься. "+spamTargetHint)
 			return nil
 		}
 		// Те же защиты цели, что у модкоманд: админом мгновенный бан не
@@ -76,8 +74,7 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 	targetID, ok := b.resolveReportTarget(chatID, r)
 	if !ok {
 		b.refuseAndDelete(ctx, message,
-			"Не понял, кого репортишь. Ответь командой на сообщение юзера "+
-				"или на моё приветствие о нём.")
+			"Не понял, на кого ты жалуешься. "+spamTargetHint)
 		return nil
 	}
 	// Те же защиты цели, что у модкоманд: не сам репортёр, не бот, не админ.
@@ -89,11 +86,11 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 		// Fail-closed: не смогли проверить — репорт не принимаем. Пропущенный
 		// репорт ничего не стоит, двойная плашка — стоит (дубли событий и ЛС).
 		b.log.Warn("pending vote check", "err", perr, "chat", chatID)
-		b.refuseAndDelete(ctx, message, "Не получилось проверить активные голосования, попробуй позже.")
+		b.refuseAndDelete(ctx, message, "Не получилось проверить активные голосования. Попробуй позже.")
 		return nil
 	} else if pending {
 		b.refuseAndDelete(ctx, message,
-			"Плашка голосования на этого юзера уже висит — дождись её исхода.")
+			"Голосование по этому участнику уже идёт. Дождись результата.")
 		return nil
 	}
 
@@ -102,7 +99,7 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 	s, err := b.db.GetChatSettings(b.runCtx, chatID)
 	if err != nil {
 		b.log.Warn("spam report settings", "err", err, "chat", chatID)
-		b.refuseAndDelete(ctx, message, "Не удалось прочитать настройки репорта. Попробуйте позже.")
+		b.refuseAndDelete(ctx, message, "Не удалось прочитать настройки жалоб. Попробуй позже.")
 		return nil
 	}
 	total, err := b.db.UserMessageTotal(b.runCtx, chatID, message.From.ID)
@@ -111,7 +108,7 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 			b.log.Warn("spam report trust gate", "err", err, "chat", chatID, "user", message.From.ID)
 		}
 		b.refuseAndDelete(ctx, message,
-			"Репорты могут отправлять участники с историей сообщений в этом чате.")
+			"Жалобы могут отправлять участники с историей сообщений в этом чате.")
 		return nil
 	}
 
@@ -164,7 +161,7 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 		switch out {
 		case plashkaLostRace:
 			b.sendHTML(chatID, threadOf(message), b.modReceiver(chatID, message),
-				"Плашка голосования на этого юзера уже висит — голосуй там.")
+				"Голосование по этому участнику уже идёт. Проголосуй там.")
 		case plashkaPersistFailed:
 			b.sendPlain(chatID, threadOf(message), b.modReceiver(chatID, message),
 				"Не получилось сохранить голосование — попробуй позже.")
@@ -175,7 +172,7 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 			// unreachable: guarded by `out != plashkaSent` above
 		default:
 			b.sendPlain(chatID, threadOf(message), b.modReceiver(chatID, message),
-				"Не получилось повесить плашку — попробуй ещё раз.")
+				"Не получилось открыть голосование. Попробуй ещё раз.")
 		}
 		return nil
 	}
@@ -185,7 +182,7 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 		b.log.Warn("record suspect event (report)", "err", err, "chat", chatID, "target", targetID)
 	}
 	// Уведомление подписанным владельцам — синхронно, мы уже в хендлере.
-	b.notifySpamSuspicion(*r, "🚩 Репорт от "+userLabel(*message.From), msgID)
+	b.notifySpamSuspicion(*r, "🚩 Жалоба от "+userLabel(*message.From), msgID)
 
 	b.log.Info("spam report", "chat", chatID, "target", targetID,
 		"by", message.From.ID, "bot_msg", msgID,
@@ -256,7 +253,7 @@ func (b *Bot) execGoldenSpamReport(message telego.Message, r *telego.Message, ta
 		b.log.Info("golden report lost race — already executing/executed",
 			"chat", chatID, "target", targetID)
 		b.sendPlain(chatID, threadOf(message), b.modReceiver(chatID, message),
-			"Этого спамера уже банят — дубль не нужен.")
+			"Я уже обрабатываю жалобу на этого участника.")
 		return
 	}
 
@@ -266,7 +263,7 @@ func (b *Bot) execGoldenSpamReport(message telego.Message, r *telego.Message, ta
 
 	// Улика владельцам до бана: revoke сотрёт сообщение вместе с форвардом.
 	// После победы в гонке — двойного форварда от второго админа не будет.
-	b.notifySpamSuspicion(*r, "🚩 Репорт от "+userLabel(*message.From), 0)
+	b.notifySpamSuspicion(*r, "🚩 Жалоба от "+userLabel(*message.From), 0)
 
 	role := "админ"
 	if b.isOwner(message.From.ID) {
@@ -293,12 +290,11 @@ func (b *Bot) execGoldenSpamReport(message telego.Message, r *telego.Message, ta
 	// Подтверждение адресовано исполнителю (modReceiver: в эфемерном чате
 	// увидит только он, как у /kick|/ban) — реплаем на цель якориться нельзя,
 	// revoke уже стёр её. Исход честный по флагу бана.
-	text := "🚩 " + b.mentionFor(message.From.ID) + " распознал(а) спамера — " +
-		b.mentionFor(targetID) + " забанен с чисткой сообщений."
+	text := "🚩 " + b.mentionFor(targetID) + " забанен за спам. Сообщения удалены.\nКто подтвердил спам: " + b.mentionFor(message.From.ID)
 	if !banned && verdictID != 0 {
-		text = "🚩 Репорт принят. Telegram ограничил частоту запросов, бот повторит бан позже."
+		text = "🚩 Жалоба принята. Telegram ограничил частоту запросов, бот повторит бан позже."
 	} else if !banned {
-		text = "🚩 Репорт принят, но забанить не удалось — проверьте права бота."
+		text = "🚩 Жалоба принята, но забанить не удалось — проверь права бота."
 	}
 	b.sendHTML(chatID, threadOf(message), b.modReceiver(chatID, message), text)
 }
@@ -337,7 +333,7 @@ func (b *Bot) resolveReportTarget(chatID int64, r *telego.Message) (int64, bool)
 // voteRuleLine/voteTallyLine — общие фразы всех спам-плашек (ИИ и ручных):
 // единый источник, чтобы формулировки и падежи не разъезжались.
 func voteRuleLine(margin int) string {
-	return fmt.Sprintf("Голосуйте кнопками — перевес в %d %s решает. Голос админа решает сразу.",
+	return fmt.Sprintf("Для решения нужен перевес в %d %s. Голос админа решает сразу.",
 		margin, pluralRU(margin, "голос", "голоса", "голосов"))
 }
 
@@ -351,7 +347,7 @@ func voteTallyLine(yes, no int) string {
 // «Да, спам / Нет, не спам» (spamVoteKeyboard): вопрос «Забанить?» при таких
 // кнопках читался как подмена темы голосования.
 func manualVoteText(reporter, suspect string, yes, no, margin int) string {
-	return fmt.Sprintf("<b>🚩 Репорт:</b> %s считает сообщение от %s спамом.\n\n%s\n"+
-		"<i>Инициатор репорта и подозреваемый не голосуют.</i>\n\n%s",
+	return fmt.Sprintf("<b>🚩 Жалоба:</b> %s считает сообщение от %s спамом.\n\n%s\n"+
+		"<i>Автор жалобы и участник, на которого пожаловались, не голосуют.</i>\n\n%s",
 		reporter, suspect, voteRuleLine(margin), voteTallyLine(yes, no))
 }

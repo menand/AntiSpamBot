@@ -27,8 +27,7 @@ func (b *Bot) handleGroupInfoCommand(ctx *th.Context, message telego.Message) er
 	targetID, _, ok := b.resolveModTarget(message)
 	if !ok {
 		b.refuseAndDelete(ctx, message,
-			"Не понял, о ком показать информацию. Ответь командой на сообщение юзера "+
-				"или на моё приветствие о нём, либо укажи @username (я должен был его видеть).")
+			"Не понял, о ком показать информацию."+modTargetHint)
 		return nil
 	}
 	if b.me != nil && targetID == b.me.ID {
@@ -102,11 +101,11 @@ func (b *Bot) buildUserInfoCard(ctx context.Context, chatID, targetID int64) use
 		// Ограничение может быть и невидимым капча-мьютом на время проверки —
 		// не надо называть его наказанием.
 		if b.store.IsCaptchaActive(chatID, targetID) {
-			c.live = "🔒 Сейчас проходит проверку входа (капча)"
+			c.live = "🔒 Сейчас проходит капчу"
 		} else if cm.UntilDate == 0 {
-			c.live = "🔇 Сейчас в мьюте — навсегда"
+			c.live = "🔇 Бессрочный мьют"
 		} else if until := time.Unix(cm.UntilDate, 0); until.After(time.Now()) {
-			c.live = "🔇 Сейчас в мьюте — до " + dateTimeMSK(until) + " МСК"
+			c.live = "🔇 Мьют до " + dateTimeMSK(until) + " МСК"
 		}
 	case *telego.ChatMemberLeft, *telego.ChatMemberBanned:
 		c.live = "👤 Сейчас не в чате"
@@ -153,7 +152,7 @@ func (b *Bot) otherUserChatsInfo(ctx context.Context, sourceChatID, userID int64
 			continue
 		}
 
-		joined := "вход неизвестен"
+		joined := "дата входа неизвестна"
 		if at, ok, err := b.db.MemberJoinedAt(ctx, chat.ChatID, userID); err == nil && ok {
 			joined = "последний вход " + dateMSK(at)
 		}
@@ -171,7 +170,7 @@ func (b *Bot) otherUserChatsInfo(ctx context.Context, sourceChatID, userID int64
 		lines.WriteString(line)
 	}
 	if lines.Len() == 0 && !incomplete {
-		return "\n\nДругие чаты бота: членство не найдено."
+		return "\n\nВ других чатах бота участник не найден."
 	}
 	if truncated {
 		lines.WriteString("\n… Остальные чаты не поместились в карточку.")
@@ -203,12 +202,12 @@ func (b *Bot) joinedLine(chatID, targetID int64) string {
 			b.log.Warn("info card: earliest event", "err", err, "chat", chatID)
 		}
 		if ok {
-			return "🗓 Вход: неизвестно — видимо, ранее <b>~" + dateMSK(earliest) +
+			return "🗓 Дата входа неизвестна. Вероятно, до <b>" + dateMSK(earliest) +
 				"</b> (самое раннее событие, которое я видел)"
 		}
-		return "🗓 Вход: неизвестно"
+		return "🗓 Дата входа неизвестна"
 	}
-	return "🗓 Вход: неизвестно — видимо, ранее <b>" + dateMSK(botAt) +
+	return "🗓 Дата входа неизвестна. Вероятно, до <b>" + dateMSK(botAt) +
 		"</b> (дата моего добавления в чат)"
 }
 
@@ -227,7 +226,7 @@ func (b *Bot) messagesLine(chatID, userID int64) string {
 		b.log.Warn("info card: message windows", "err", err, "chat", chatID, "user", userID)
 		return ""
 	}
-	return fmt.Sprintf("💬 Сообщения: сегодня <b>%d</b> · вчера %d · неделю %d · месяц %d · всего %d",
+	return fmt.Sprintf("💬 Сообщения: сегодня <b>%d</b> · вчера %d · за неделю %d · за месяц %d · всего %d",
 		w.Today, w.Yesterday, w.Week, w.Month, w.Total)
 }
 

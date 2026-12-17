@@ -456,7 +456,7 @@ func (b *Bot) Run(parent context.Context) error {
 			announced = true
 			b.goSafe("notifyStartup", func() {
 				b.notifyOwners(ctx, fmt.Sprintf(
-					"🟢 <b>Бот запущен</b>\nЮзернейм: @%s\nВерсия: <code>%s</code>\nВосстановлено капч: %d",
+					"🟢 <b>Бот запущен</b>\nИмя бота: @%s\nВерсия: <code>%s</code>\nВосстановлено капч: %d",
 					b.Username(), b.version, restored))
 			})
 		}
@@ -490,8 +490,8 @@ func (b *Bot) setCommands(ctx context.Context) error {
 			{Command: "help", Description: "Все команды бота"},
 			{Command: "whatsnew", Description: "Что нового в боте"},
 			{Command: "chats", Description: "Мои чаты (для админов и владельца)"},
-			{Command: "info", Description: "Uptime бота (для владельцев)"},
-			{Command: "logs", Description: "Прислать лог-файл (для владельцев бота)"},
+			{Command: "info", Description: "Время работы бота (для владельцев)"},
+			{Command: "logs", Description: "Получить файл журнала (для владельцев)"},
 		},
 	})
 }

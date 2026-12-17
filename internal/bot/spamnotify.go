@@ -32,7 +32,7 @@ func (b *Bot) spamNotifyTargets(ctx context.Context) []int64 {
 
 // notifySpamSuspicion шлёт подписанным владельцам форвард подозрительного
 // сообщения + карточку. source — кто поднял подозрение («🤖 ИИ-антиспам» или
-// «🚩 Репорт от …», содержит пользовательские имена — потому экранируется).
+// «🚩 Жалоба от …», содержит пользовательские имена — потому экранируется).
 // Best effort: ошибки только в Warn.
 func (b *Bot) notifySpamSuspicion(message telego.Message, source string, botMsgID int) {
 	targets := b.spamNotifyTargets(b.runCtx)
@@ -55,7 +55,7 @@ func (b *Bot) notifySpamSuspicion(message telego.Message, source string, botMsgI
 		authorInfo = "Автор: " + html.EscapeString(userLabel(*message.From))
 	}
 
-	// Текст сообщения для фоллбека, если форвард запрещён
+	// Текст сообщения для фоллбека, если пересылка запрещена
 	msgText := message.Text
 	if msgText == "" {
 		msgText = message.Caption
@@ -82,7 +82,7 @@ func (b *Bot) notifySpamSuspicion(message telego.Message, source string, botMsgI
 		details := "\n\n" + authorInfo + ownerDMReplyHint
 		if forwardErr != nil {
 			b.log.Warn("forward spam suspicion", "err", forwardErr, "owner", ownerID)
-			info += "\n\n🔒 <b>Защищённый контент</b> (форвард запрещён)"
+			info += "\n\n🔒 <b>Защищённый контент</b> (пересылка запрещена)"
 			switch {
 			case msgText == "":
 				info += ". Текста нет."
@@ -146,12 +146,12 @@ func (b *Bot) notifySpamVerdict(targets []int64, v storage.SpamVote, spam, banne
 	case !spam:
 	case banned:
 		if v.TargetMsgID == 0 {
-			sb.WriteString(", юзер забанен")
+			sb.WriteString(", участник забанен")
 		} else {
 			sb.WriteString(", автор забанен")
 		}
 	default:
-		sb.WriteString(", но забанить не удалось — проверьте права бота в чате")
+		sb.WriteString(", но забанить не удалось — проверь права бота в чате")
 	}
 	fmt.Fprintf(&sb, "\nЧат: %s\nАвтор: %s\nРешение: %s",
 		b.chatLink(b.runCtx, v.ChatID),
@@ -172,7 +172,7 @@ func (b *Bot) notifySpamVerdict(targets []int64, v storage.SpamVote, spam, banne
 	}
 	if len(alsoBanned) > 0 {
 		// Элементы — готовый HTML из chatLinkHTML, не экранировать повторно.
-		sb.WriteString("\nТакже забанен в: " + strings.Join(alsoBanned, ", "))
+		sb.WriteString("\nБан также действует в следующих чатах: " + strings.Join(alsoBanned, ", "))
 	}
 	text := sb.String()
 	for _, ownerID := range targets {

@@ -39,7 +39,7 @@ func (b *Bot) handlePrivateInfoCommand(ctx *th.Context, message telego.Message) 
 
 	text := fmt.Sprintf(
 		"🤖 <b>Информация о боте</b>\n\n"+
-			"Username: @%s\n"+
+			"Имя бота: @%s\n"+
 			"Версия: <code>%s</code>\n"+
 			"Запущен: <code>%s</code>\n"+
 			"Работает: <b>%s</b>",

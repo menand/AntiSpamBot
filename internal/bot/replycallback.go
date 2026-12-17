@@ -31,7 +31,7 @@ func (b *Bot) handleReplyApproveCallback(ctx *th.Context, query telego.CallbackQ
 	if !b.chatServiceable(chatID) {
 		_ = b.api.AnswerCallbackQuery(ctx,
 			tu.CallbackQuery(query.ID).
-				WithText("Ожидание уже не активно.").
+				WithText("Эта проверка уже завершена.").
 				WithShowAlert())
 		return nil
 	}
@@ -65,9 +65,9 @@ func (b *Bot) handleReplyApproveCallback(ctx *th.Context, query telego.CallbackQ
 		return saveErr
 	}
 	if !ok {
-		text := "Ожидание уже не активно."
+		text := "Эта проверка уже завершена."
 		if _, still := b.replies.Get(chatID, targetUserID); still {
-			text = "Это сообщение устарело — дождитесь следующего."
+			text = "Это сообщение устарело. Используй последнее сообщение бота."
 		}
 		_ = b.api.AnswerCallbackQuery(ctx,
 			tu.CallbackQuery(query.ID).WithText(text).WithShowAlert())
@@ -118,7 +118,7 @@ func (b *Bot) replySpamFirstClick(ctx *th.Context, query telego.CallbackQuery) e
 	if !b.chatServiceable(chatID) {
 		_ = b.api.AnswerCallbackQuery(ctx,
 			tu.CallbackQuery(query.ID).
-				WithText("Ожидание уже не активно.").
+				WithText("Эта проверка уже завершена.").
 				WithShowAlert())
 		return nil
 	}
@@ -141,7 +141,7 @@ func (b *Bot) replySpamFirstClick(ctx *th.Context, query telego.CallbackQuery) e
 	if b.replies.MatchGreeting(chatID, targetUserID, msg.MessageID) == nil {
 		_ = b.api.AnswerCallbackQuery(ctx,
 			tu.CallbackQuery(query.ID).
-				WithText("Ожидание уже не активно.").
+				WithText("Эта проверка уже завершена.").
 				WithShowAlert())
 		return nil
 	}
@@ -149,8 +149,8 @@ func (b *Bot) replySpamFirstClick(ctx *th.Context, query telego.CallbackQuery) e
 	_ = b.api.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID))
 
 	// Редактируем якорь: текст — предупреждение, клавиатура — подтверждение.
-	confirmText := "⚠️ Вы уверены, что это спамер?\n\n" +
-		"Бан будет <b>глобальным</b> и затронет все чаты, где бот является админом."
+	confirmText := "⚠️ Подтверждаешь, что это спамер?\n\n" +
+		"Бан будет <b>глобальным</b> и затронет все чаты, которые обслуживает бот."
 	confirmKB := &telego.InlineKeyboardMarkup{InlineKeyboard: [][]telego.InlineKeyboardButton{{
 		tu.InlineKeyboardButton("🚫 Да, это спам").
 			WithCallbackData(fmt.Sprintf("rpspamc:%d", targetUserID)),
@@ -182,7 +182,7 @@ func (b *Bot) replySpamConfirm(ctx *th.Context, query telego.CallbackQuery) erro
 	if !b.chatServiceable(chatID) {
 		_ = b.api.AnswerCallbackQuery(ctx,
 			tu.CallbackQuery(query.ID).
-				WithText("Ожидание уже не активно.").
+				WithText("Эта проверка уже завершена.").
 				WithShowAlert())
 		return nil
 	}
@@ -203,9 +203,9 @@ func (b *Bot) replySpamConfirm(ctx *th.Context, query telego.CallbackQuery) erro
 	}
 	p := b.replies.MatchGreeting(chatID, targetUserID, greetingMsgID)
 	if p == nil {
-		text := "Ожидание уже не активно."
+		text := "Эта проверка уже завершена."
 		if _, still := b.replies.Get(chatID, targetUserID); still {
-			text = "Это сообщение устарело — дождитесь следующего."
+			text = "Это сообщение устарело. Используй последнее сообщение бота."
 		}
 		_ = b.api.AnswerCallbackQuery(ctx,
 			tu.CallbackQuery(query.ID).WithText(text).WithShowAlert())
@@ -214,7 +214,7 @@ func (b *Bot) replySpamConfirm(ctx *th.Context, query telego.CallbackQuery) erro
 
 	admin, verified := b.chatManager(ctx, targetUserID, chatID)
 	if !verified || admin {
-		text := "Не удалось проверить роль участника. Попробуйте позже."
+		text := "Не удалось проверить роль участника. Попробуй позже."
 		if admin {
 			text = "Это админ — не трону."
 		}
@@ -259,7 +259,7 @@ func (b *Bot) replySpamConfirm(ctx *th.Context, query telego.CallbackQuery) erro
 		_ = b.api.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID))
 		if msg != nil {
 			b.sendPlain(chatID, threadOf(*msg), b.modReceiver(chatID, *msg),
-				"Этого спамера уже банят — дубль не нужен.")
+				"Я уже обрабатываю жалобу на этого участника.")
 		}
 		return nil
 	}
@@ -269,7 +269,7 @@ func (b *Bot) replySpamConfirm(ctx *th.Context, query telego.CallbackQuery) erro
 			b.log.Warn("reply-spam: release stale claim", "err", err, "chat", chatID)
 		}
 		_ = b.api.AnswerCallbackQuery(ctx,
-			tu.CallbackQuery(query.ID).WithText("Это сообщение устарело — дождитесь следующего.").WithShowAlert())
+			tu.CallbackQuery(query.ID).WithText("Это сообщение устарело. Используй последнее сообщение бота.").WithShowAlert())
 		return nil
 	}
 
@@ -286,7 +286,7 @@ func (b *Bot) replySpamConfirm(ctx *th.Context, query telego.CallbackQuery) erro
 			tu.CallbackQuery(query.ID).WithText("Решение принято. Бот повторит бан позже."))
 	} else {
 		_ = b.api.AnswerCallbackQuery(ctx,
-			tu.CallbackQuery(query.ID).WithText("Забанить не удалось — проверьте права бота и повторите попытку.").
+			tu.CallbackQuery(query.ID).WithText("Забанить не удалось — проверь права бота и повтори попытку.").
 				WithShowAlert())
 	}
 
@@ -296,12 +296,11 @@ func (b *Bot) replySpamConfirm(ctx *th.Context, query telego.CallbackQuery) erro
 	if msg != nil {
 		threadID = threadOf(*msg)
 	}
-	text := "🚫 " + b.mentionFor(query.From.ID) + " пометил(а) как спамера — " +
-		b.mentionFor(targetUserID) + " забанен с чисткой сообщений."
+	text := "🚫 " + b.mentionFor(targetUserID) + " забанен за спам. Сообщения удалены.\nКто подтвердил спам: " + b.mentionFor(query.From.ID)
 	if !banned && verdictID != 0 {
 		text = "🚫 Решение принято. Telegram ограничил частоту запросов, бот повторит бан позже."
 	} else if !banned {
-		text = "🚫 Забанить не удалось. Проверьте права бота и повторите попытку."
+		text = "🚫 Забанить не удалось. Проверь права бота и повтори попытку."
 	}
 	var receiverID int64
 	if msg != nil {
@@ -323,7 +322,7 @@ func (b *Bot) replySpamCancel(ctx *th.Context, query telego.CallbackQuery) error
 	if !b.chatServiceable(chatID) {
 		_ = b.api.AnswerCallbackQuery(ctx,
 			tu.CallbackQuery(query.ID).
-				WithText("Ожидание уже не активно.").
+				WithText("Эта проверка уже завершена.").
 				WithShowAlert())
 		return nil
 	}
@@ -346,7 +345,7 @@ func (b *Bot) replySpamCancel(ctx *th.Context, query telego.CallbackQuery) error
 	if p == nil {
 		_ = b.api.AnswerCallbackQuery(ctx,
 			tu.CallbackQuery(query.ID).
-				WithText("Ожидание уже не активно.").
+				WithText("Эта проверка уже завершена.").
 				WithShowAlert())
 		return nil
 	}

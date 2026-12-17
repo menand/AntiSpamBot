@@ -116,13 +116,13 @@ func (b *Bot) notifyReplyAnswered(m *telego.Message, p *replyPending) {
 // Стадия известна точно (последняя — запинание с опозданием на финальное
 // предупреждение — отчётливо честнее «после напоминания»).
 func replyAnsweredCard(chat storage.ChatInfo, who string, stage int) string {
-	card := fmt.Sprintf("💬 Прошёл 2-й уровень защиты в %s\nКто: %s",
+	card := fmt.Sprintf("💬 Вторая проверка пройдена в чате %s\nКто: %s",
 		chatLinkHTML(chat), who)
 	switch {
 	case stage >= captchaStages:
-		card += "\nОтветил после последнего предупреждения."
+		card += "\nОтвет получен после последнего предупреждения."
 	case stage >= 2:
-		card += "\nОтветил только после напоминания."
+		card += "\nОтвет получен после напоминания."
 	}
 	return card
 }
@@ -258,7 +258,7 @@ func humanReasonWith(reason string, nameLookup func(ids []int64) map[int64]stora
 	case reason == storage.ReasonGlobal:
 		return "в глобальной базе спамеров"
 	case reason == storage.ReasonQuarantine:
-		return "флуд ссылками/пересылками (карантин)"
+		return "слишком много ссылок или пересланных сообщений во время карантина"
 	case strings.HasPrefix(reason, storage.ReasonModPrefix):
 		adminID, _ := parseModID(reason)
 		return "команда админа " + mentionWithUsername(nameLookup([]int64{adminID}), adminID)

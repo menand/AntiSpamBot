@@ -3,8 +3,22 @@ package bot
 import (
 	"context"
 
+	"github.com/mymmrac/telego"
+
 	"github.com/menand/AntiSpamBot/internal/storage"
 )
+
+// rememberChatBot возвращает true для стороннего бота и запоминает его
+// для команд по @username. Сбой кэша не мешает модерации по известному ID.
+func (b *Bot) rememberChatBot(user telego.User) bool {
+	if !user.IsBot || !isParticipantID(user.ID) || (b.me != nil && user.ID == b.me.ID) {
+		return false
+	}
+	b.rememberUser(b.runCtx, storage.UserInfo{
+		UserID: user.ID, FirstName: user.FirstName, LastName: user.LastName, Username: user.Username,
+	})
+	return true
+}
 
 // rememberChat апсертит строку реестра чатов, пропуская запись в БД, когда
 // закэшированное значение не изменилось. Вызывается на каждом групповом

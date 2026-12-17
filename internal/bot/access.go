@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/mymmrac/telego"
@@ -102,22 +103,27 @@ func (b *Bot) chatSettings(ctx context.Context, chatID int64) storage.ChatSettin
 	return s
 }
 
-// botCanRestrict проверяет, есть ли у бота права «Блокировка пользователей»
-// в чате. Второй результат показывает, известен ли статус бота.
-func (b *Bot) botCanRestrict(ctx context.Context, chatID int64) (allowed, verified bool) {
+// В обычной группе удалять сообщения может любой администратор.
+// В супергруппе это отдельное право, независимое от блокировки участников.
+func (b *Bot) botModRights(ctx context.Context, chat telego.Chat) (restrict, deleteMessages bool, err error) {
 	if b.me == nil {
-		return false, false
+		return false, false, errors.New("bot identity unavailable")
 	}
 	m, err := b.api.GetChatMember(ctx, &telego.GetChatMemberParams{
-		ChatID: tu.ID(chatID),
+		ChatID: tu.ID(chat.ID),
 		UserID: b.me.ID,
 	})
 	if err != nil {
-		b.log.Debug("botCanRestrict: getChatMember", "err", err, "chat", chatID)
-		return false, false
+		return false, false, err
 	}
-	admin, ok := m.(*telego.ChatMemberAdministrator)
-	return ok && admin.CanRestrictMembers, true
+	switch member := m.(type) {
+	case *telego.ChatMemberAdministrator:
+		return member.CanRestrictMembers, chat.Type == telego.ChatTypeGroup || member.CanDeleteMessages, nil
+	case *telego.ChatMemberOwner:
+		return true, true, nil
+	default:
+		return false, false, nil
+	}
 }
 
 // effectiveMaxAttempts резолвит число попыток: пер-чатовый override, если

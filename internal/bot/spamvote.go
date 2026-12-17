@@ -165,7 +165,7 @@ func (b *Bot) handleSpamVoteCallback(ctx *th.Context, query telego.CallbackQuery
 	if v.InitiatorID != 0 && voter == v.InitiatorID {
 		_ = b.api.AnswerCallbackQuery(ctx,
 			tu.CallbackQuery(query.ID).
-				WithText("Ты начал(а) это голосование — твой голос в нём не считается.").
+				WithText("Автор жалобы не может участвовать в голосовании.").
 				WithShowAlert())
 		return nil
 	}
@@ -198,7 +198,7 @@ func (b *Bot) handleSpamVoteCallback(ctx *th.Context, query telego.CallbackQuery
 			return isSpamVote, role + userLabel(query.From), true
 		})
 		if err != nil {
-			toast = "Не удалось сохранить решение — попробуйте ещё раз."
+			toast = "Не удалось сохранить решение — попробуй ещё раз."
 		} else if !taken {
 			toast = "Голосование уже закрыто."
 		}
@@ -221,7 +221,7 @@ func (b *Bot) handleSpamVoteCallback(ctx *th.Context, query telego.CallbackQuery
 	if err != nil {
 		b.log.Warn("spam vote settings", "err", err, "chat", chatID, "voter", voter)
 		_ = b.api.AnswerCallbackQuery(ctx,
-			tu.CallbackQuery(query.ID).WithText("Не удалось прочитать настройки голосования. Попробуйте позже."))
+			tu.CallbackQuery(query.ID).WithText("Не удалось прочитать настройки голосования. Попробуй позже."))
 		return nil
 	}
 	total, err := b.db.UserMessageTotal(b.runCtx, chatID, voter)

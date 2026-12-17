@@ -44,9 +44,9 @@ func (b *Bot) renderChatSettings(ctx *th.Context, query telego.CallbackQuery, ch
 			"⏱ Интервал напоминаний: <b>%d мин</b> (3 сообщения: капча → напоминание → последнее предупреждение)\n"+
 			"✉️ После капчи: <b>%s</b>%s\n"+
 			"📊 Ежедневная сводка в чат: <b>%s</b> в <b>%s МСК</b>\n"+
-			"😴 Анонс вернувшихся молчунов: <b>%s</b>\n"+
-			"🤖 ИИ-антиспам: <b>%s</b> (белый список после %d сообщ., перевес %d)\n"+
-			"👻 Эфемерные сообщения (капча и мод-ответы видны только адресату): <b>%s</b>\n"+
+			"😴 Возвращение молчунов: <b>%s</b>\n"+
+			"🤖 ИИ-антиспам: <b>%s</b> (порог доверия — %d %s, перевес — %d %s)\n"+
+			"👻 Эфемерные сообщения (капчу и ответы на команды модерации видит только адресат): <b>%s</b>\n"+
 			"🧫 Карантин новичков (только текст, без ссылок и пересылок): <b>%s</b> (длительность: <b>%s</b>)",
 		b.chatLink(ctx, chatID),
 		captchaModeLabel(captchaMode),
@@ -55,7 +55,8 @@ func (b *Bot) renderChatSettings(ctx *th.Context, query telego.CallbackQuery, ch
 		onOffLabel(s.DailyStatsEnabled),
 		mskHourLabel(digestHourUTC),
 		onOffLabel(s.SilentAnnounceEnabled),
-		spamLabel, spamWhitelist, spamMargin,
+		spamLabel, spamWhitelist, pluralRU(spamWhitelist, "сообщение", "сообщения", "сообщений"),
+		spamMargin, pluralRU(spamMargin, "голос", "голоса", "голосов"),
 		onOffLabel(s.EphemeralEnabled),
 		onOffLabel(s.QuarantineEnabled),
 		quarantineDurationLabel(qrHours),
@@ -63,8 +64,8 @@ func (b *Bot) renderChatSettings(ctx *th.Context, query telego.CallbackQuery, ch
 
 	rows := [][]telego.InlineKeyboardButton{
 		captchaModeRow(chatID, captchaMode),
-		intPresetRow(chatID, "max", maxAttempts, []int{2, 3, 5, 10}, "х"),
-		intPresetRow(chatID, "tmo", intervalMin, []int{1, 2, 3}, "мин"),
+		intPresetRow(chatID, "max", maxAttempts, []int{2, 3, 5, 10}, "×"),
+		intPresetRow(chatID, "tmo", intervalMin, []int{1, 2, 3}, " мин"),
 		// Вход в подэкран «После капчи»: три режима и правка текста не влезают
 		// в бюджет ряда, поэтому живут отдельным экраном. Подпись одиночной
 		// кнопки: «✉️ После капчи: с ответом» = 25 при бюджете 33.
@@ -89,8 +90,8 @@ func (b *Bot) renderChatSettings(ctx *th.Context, query telego.CallbackQuery, ch
 	rows = append(rows,
 		[]telego.InlineKeyboardButton{
 			// Кнопка теперь одна в ряду (бюджет 33), поэтому полное имя
-			// «Анонс молчунов» (20) влезает с запасом — коротить не надо.
-			tu.InlineKeyboardButton(toggleLabel("😴 Анонс молчунов", s.SilentAnnounceEnabled)).
+			// «Возвращение молчунов» влезает с запасом — коротить не надо.
+			tu.InlineKeyboardButton(toggleLabel("😴 Возвращение молчунов", s.SilentAnnounceEnabled)).
 				WithCallbackData(fmt.Sprintf("menu:sil:%d", chatID)),
 		},
 	)
@@ -103,7 +104,7 @@ func (b *Bot) renderChatSettings(ctx *th.Context, query telego.CallbackQuery, ch
 	})
 	if s.SpamCheckEnabled {
 		rows = append(rows,
-			intPresetRow(chatID, "swl", spamWhitelist, []int{5, 10, 20}, " смс"),
+			intPresetRow(chatID, "swl", spamWhitelist, []int{5, 10, 20}, " сообщ."),
 			intPresetRow(chatID, "svm", spamMargin, []int{2, 3, 5}, " гол."))
 	}
 	rows = append(rows,
@@ -157,13 +158,13 @@ func (b *Bot) renderWelcomeMenu(ctx *th.Context, query telego.CallbackQuery, cha
 	sb.WriteString("✉️ <b>После капчи</b>\n\n")
 	sb.WriteString("🚫 <b>Ничего</b> — капча пройдена, и всё.\n")
 	sb.WriteString("🎉 <b>Приветствие</b> — бот тепло здоровается с новичком.\n")
-	fmt.Fprintf(&sb, "⏳ <b>Приветствие с ответом</b> — бот здоровается и ждёт ответ: тишина в течение %d мин — напоминание, потом последнее предупреждение и кик.\n\n", intervalMin)
+	fmt.Fprintf(&sb, "⏳ <b>Приветствие с ответом</b> — бот ждёт ответа новичка. Если через %s ответа не будет, бот пришлёт напоминание, а затем последнее предупреждение. Если новичок так и не ответит, бот исключит его из чата.\n\n", minutesAcc(intervalMin))
 	fmt.Fprintf(&sb, "Сейчас: <b>%s</b>%s", welcomeModeLabel(mode), textState)
 	if mode != welcomeNone {
 		// Предпросмотр ровно того, что увидит чат на стадии 1: с строкой-
 		// требованием (reply), карантинной сноской и подстановкой {name} —
 		// именем самого админа.
-		sb.WriteString("\n\nТак увидит новичок:\n")
+		sb.WriteString("\n\nВот что увидит новичок:\n")
 		sb.WriteString(welcomeAnchorText(s, mode, 1, intervalMin, b.previewMention(&query.From)))
 	}
 
@@ -299,7 +300,12 @@ func intPresetRow(chatID int64, key string, current int, presets []int, suffix s
 	for _, v := range presets {
 		label := strconv.Itoa(v) + suffix
 		if v == current {
-			label = "• " + label
+			// Для «•10 сообщ.» убираем только пробел после маркера.
+			if labelWidth("• "+label) > labelBudget(len(presets)) {
+				label = "•" + label
+			} else {
+				label = "• " + label
+			}
 		}
 		row = append(row,
 			tu.InlineKeyboardButton(label).

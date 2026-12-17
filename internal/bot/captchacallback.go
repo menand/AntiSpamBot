@@ -37,7 +37,7 @@ func (b *Bot) handleCallback(ctx *th.Context, query telego.CallbackQuery) error 
 	if !b.chatServiceable(chatID) {
 		_ = b.api.AnswerCallbackQuery(ctx,
 			tu.CallbackQuery(query.ID).
-				WithText("Эта капча уже не активна.").
+				WithText("Эта капча больше не действует.").
 				WithShowAlert())
 		return nil
 	}
@@ -69,11 +69,11 @@ func (b *Bot) handleCallback(ctx *th.Context, query telego.CallbackQuery) error 
 		// мгновение после прохождения — «Время вышло» здесь фактическая ложь,
 		// таймаут-то не наступал. Нейтральная формулировка честна во всех
 		// случаях (капчу могли решить/снять и без нас).
-		text := "Эта капча уже не активна."
+		text := "Эта капча больше не действует."
 		stale := false
 		if live, still := b.store.Get(chatID, query.From.ID); still &&
 			(capMsg == nil || staleCaptchaClick(live, capMsg)) {
-			text, stale = "Это устаревшая клавиатура.", true
+			text, stale = "Эти кнопки устарели. Используй последнюю капчу.", true
 		}
 		answer := tu.CallbackQuery(query.ID).WithText(text)
 		if stale {
@@ -84,7 +84,7 @@ func (b *Bot) handleCallback(ctx *th.Context, query telego.CallbackQuery) error 
 	}
 	if optIdx == p.CorrectIdx {
 		b.answerAdmissionCallback(ctx, query, b.onSuccess(b.runCtx, p, "выбрал "+buttonLabel(capMsg, optIdx)),
-			"Правильно, добро пожаловать!")
+			"Правильно! Добро пожаловать!")
 	} else {
 		_ = b.api.AnswerCallbackQuery(ctx,
 			tu.CallbackQuery(query.ID).WithText("Неверно.").WithShowAlert())
@@ -123,7 +123,7 @@ func (b *Bot) handleApproveCallback(ctx *th.Context, query telego.CallbackQuery)
 	if !b.chatServiceable(chatID) {
 		_ = b.api.AnswerCallbackQuery(ctx,
 			tu.CallbackQuery(query.ID).
-				WithText("Эта капча уже не активна.").
+				WithText("Эта капча больше не действует.").
 				WithShowAlert())
 		return nil
 	}
@@ -153,11 +153,11 @@ func (b *Bot) handleApproveCallback(ctx *th.Context, query telego.CallbackQuery)
 	}
 	if p == nil {
 		msg := query.Message.Message()
-		text := "Капча уже не активна."
+		text := "Эта капча больше не действует."
 		stale := false
 		if live, still := b.store.Get(chatID, targetUserID); still &&
 			(msg == nil || staleCaptchaClick(live, msg)) {
-			text, stale = "Эта капча уже не активна.", true
+			text, stale = "Эти кнопки устарели. Используй последнюю капчу.", true
 		}
 		answer := tu.CallbackQuery(query.ID).WithText(text)
 		if stale {

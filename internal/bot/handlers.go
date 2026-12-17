@@ -71,12 +71,12 @@ func (b *Bot) reAskOwnerApprovals(dmChatID int64) {
 		info := storage.ChatInfo{
 			ChatID: c.ChatID, Title: c.Title, Type: c.Type, Username: c.Username,
 		}
-		adderLabel := "Кто добавил: неизвестно (переспрос по команде /start)"
+		adderLabel := "Кто добавил: неизвестно (повторный запрос по команде /start)"
 		configured, delivered := b.sendOwnerApprovalPrompt(b.runCtx, c.ChatID, info, adderLabel)
 		if configured && !delivered {
 			// Личка по-прежнему закрыта — честно скажем об этом в ЛС-меню.
 			if _, err := b.api.SendMessage(b.runCtx, tu.Message(tu.ID(dmChatID),
-				fmt.Sprintf("🤖 Чат «%s» всё ещё ждёт подтверждения, но я не могу доставить тебе вопрос в этот диалог.",
+				fmt.Sprintf("🤖 Чат «%s» всё ещё ждёт подтверждения, но мне не удалось отправить запрос в этот диалог.",
 					html.EscapeString(titleOrID(c))))); err != nil {
 				b.log.Debug("re-ask delivery notice", "err", err)
 			}

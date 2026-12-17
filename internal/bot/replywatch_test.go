@@ -647,7 +647,7 @@ func TestReplyWatchDeletedByLabels(t *testing.T) {
 		replyWatchDeletedBySpam:       "бот (спам-бан)",
 		replyWatchDeletedByQuarantine: "бот (карантин)",
 		replyWatchDeletedByCaptcha:    "бот (капча)",
-		"":                            "не наш бот (юзер, админ или другой бот — неразличимо)",
+		"":                            "не наш бот (участник, админ или другой бот — точно определить нельзя)",
 		"bot:future":                  "бот (неизвестное действие)",
 	}
 	for reason, want := range cases {

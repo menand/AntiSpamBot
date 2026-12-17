@@ -9,7 +9,7 @@ import (
 
 func TestFormatProviderCheck(t *testing.T) {
 	ok := formatProviderCheck("groq", "llama-3.1-8b-instant", false, 700*time.Millisecond, nil)
-	for _, want := range []string{"✅ groq", "llama-3.1-8b-instant", "0.7 с", "вердикт: не спам", "коннект есть"} {
+	for _, want := range []string{"✅ groq", "llama-3.1-8b-instant", "ответ за 0.7 с", "вердикт: не спам"} {
 		if !strings.Contains(ok, want) {
 			t.Errorf("success line missing %q: %s", want, ok)
 		}

@@ -33,7 +33,7 @@ func (b *Bot) handleReplyWithBotCommand(ctx *th.Context, message telego.Message)
 	target, ok := replyWithBotTarget(message.ReplyToMessage)
 	if !ok {
 		b.refuseAndDelete(ctx, message,
-			"Ответь командой на сообщение пользователя — я опубликую текст от своего имени реплаем на него.")
+			"Ответь командой на сообщение участника. Я отправлю твой ответ от своего имени.")
 		return nil
 	}
 	text := replyWithBotText(message.Text)

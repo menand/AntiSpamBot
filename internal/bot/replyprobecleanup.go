@@ -59,7 +59,7 @@ func (b *Bot) cleanupReplyProbeCopy(ctx context.Context) bool {
 		b.log.Warn("delete reply probe copy", "err", err, "chat", copy.ChatID, "message", copy.MessageID)
 		if !b.replyProbeCleanupWarned {
 			b.replyProbeCleanupWarned = true
-			b.notifyOwners(ctx, fmt.Sprintf("⚠️ Пробы ответов приостановлены. Бот повторит удаление служебной копии (чат %d, сообщение %d).", copy.ChatID, copy.MessageID))
+			b.notifyOwners(ctx, fmt.Sprintf("⚠️ Проверка ответов приостановлена. Бот ещё раз попробует удалить служебную копию (чат %d, сообщение %d).", copy.ChatID, copy.MessageID))
 		}
 		return false
 	}

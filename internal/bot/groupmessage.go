@@ -54,6 +54,7 @@ func (b *Bot) handleGroupMessage(ctx *th.Context, message telego.Message) error 
 		hadHuman := false
 		for _, nm := range message.NewChatMembers {
 			if nm.IsBot {
+				b.rememberChatBot(nm)
 				continue
 			}
 			if b.me != nil && nm.ID == b.me.ID {
@@ -85,7 +86,13 @@ func (b *Bot) handleGroupMessage(ctx *th.Context, message telego.Message) error 
 		return nil
 	}
 
-	if message.From == nil || message.From.IsBot {
+	if message.From == nil {
+		return nil
+	}
+	if message.From.IsBot {
+		if message.SenderChat == nil {
+			b.rememberChatBot(*message.From)
+		}
 		return nil
 	}
 	// Автофорварды из привязанного канала приходят от сервис-юзера 777000
@@ -296,13 +303,13 @@ func (b *Bot) maybeAnnounceReturn(ctx *th.Context, message telego.Message, user 
 	var text string
 	switch {
 	case rec.WasFirstMessage:
-		text = fmt.Sprintf("🎉 Смотрите-ка! %s был(а) в чате <b>%s</b> и наконец-то впервые что-то пишет.",
+		text = fmt.Sprintf("🎉 Смотрите-ка! %s уже <b>%s</b> в чате, а пишет впервые!",
 			mention, humanDaysRU(days))
 	case days >= 365:
-		text = fmt.Sprintf("🎊 Сенсация! %s молчал(а) <b>%s</b> и вот наконец-то написал(а)!",
-			mention, humanDaysRU(days))
+		text = fmt.Sprintf("🎊 Сенсация! %s снова пишет после <b>%s</b> молчания!",
+			mention, humanDaysGenRU(days))
 	case days >= 90:
-		text = fmt.Sprintf("👀 Ого! %s вернулся(ась) после <b>%s</b> тишины.",
+		text = fmt.Sprintf("👀 Ого! %s снова в эфире после <b>%s</b> тишины.",
 			mention, humanDaysGenRU(days))
 	default:
 		text = fmt.Sprintf("✨ %s снова с нами после <b>%s</b> молчания.",

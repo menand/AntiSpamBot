@@ -487,7 +487,7 @@ func TestOwnerDMReplyExpiredPromptFallsThroughToFlow(t *testing.T) {
 	if !strings.Contains(notice, "устарел") {
 		t.Fatalf("flow must say the request expired, got %q", notice)
 	}
-	if strings.Contains(notice, "связк") {
+	if strings.Contains(notice, "Привязка сообщения") {
 		t.Fatalf("expired prompt must not be diagnosed as a stale link, got %q", notice)
 	}
 	if _, ok := b.greetInput[ownerDMOwnerID]; ok {

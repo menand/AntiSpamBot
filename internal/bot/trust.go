@@ -22,8 +22,7 @@ func (b *Bot) handleTrustCommand(ctx *th.Context, message telego.Message) error 
 	targetID, _, ok := b.resolveModTarget(message)
 	if !ok {
 		b.refuseAndDelete(ctx, message,
-			"Не понял, с кого снять карантин. Ответь командой на сообщение юзера "+
-				"или на моё приветствие о нём, либо укажи @username (я должен был его видеть).")
+			"Не понял, с кого снять карантин."+modTargetHint)
 		return nil
 	}
 	if !b.guardModTarget(ctx, message, targetID) {
@@ -38,7 +37,7 @@ func (b *Bot) handleTrustCommand(ctx *th.Context, message telego.Message) error 
 	if errors.Is(err, errQuarantineUnconfirmed) {
 		b.log.Warn("trust deferred", "err", err, "chat", chatID, "target", targetID)
 		b.sendPlain(chatID, threadOf(message), recv,
-			"Снятие отложено. Не удалось подтвердить карантин, попробуй ещё раз.")
+			"Снятие отложено. Не удалось проверить, действует ли карантин. Попробуй ещё раз.")
 		return nil
 	}
 	if err != nil {
@@ -48,11 +47,11 @@ func (b *Bot) handleTrustCommand(ctx *th.Context, message telego.Message) error 
 	}
 	if released {
 		b.sendHTML(chatID, threadOf(message), recv,
-			"🧫 Карантин снят с "+mention+" — снова можно ссылки и пересылки.")
+			"🧫 "+mention+" снова может отправлять ссылки и пересылать сообщения. Карантин снят.")
 		b.log.Info("trust command", "chat", chatID, "target", targetID, "by", message.From.ID)
 	} else {
 		b.sendHTML(chatID, threadOf(message), recv,
-			"У "+mention+" нет активного карантина.")
+			mention+" — нет активного карантина.")
 		b.log.Info("trust command: nothing to release",
 			"chat", chatID, "target", targetID, "by", message.From.ID)
 	}

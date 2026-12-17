@@ -63,13 +63,13 @@ func TestSettingsRowsFitBudget(t *testing.T) {
 		build   func(current int) []telego.InlineKeyboardButton
 	}{
 		{"max", []int{2, 3, 5, 10}, func(c int) []telego.InlineKeyboardButton {
-			return intPresetRow(chatID, "max", c, []int{2, 3, 5, 10}, "х")
+			return intPresetRow(chatID, "max", c, []int{2, 3, 5, 10}, "×")
 		}},
 		{"tmo", []int{1, 2, 3}, func(c int) []telego.InlineKeyboardButton {
-			return intPresetRow(chatID, "tmo", c, []int{1, 2, 3}, "мин")
+			return intPresetRow(chatID, "tmo", c, []int{1, 2, 3}, " мин")
 		}},
 		{"swl", []int{5, 10, 20}, func(c int) []telego.InlineKeyboardButton {
-			return intPresetRow(chatID, "swl", c, []int{5, 10, 20}, " смс")
+			return intPresetRow(chatID, "swl", c, []int{5, 10, 20}, " сообщ.")
 		}},
 		{"svm", []int{2, 3, 5}, func(c int) []telego.InlineKeyboardButton {
 			return intPresetRow(chatID, "svm", c, []int{2, 3, 5}, " гол.")
@@ -98,7 +98,7 @@ func TestSettingsRowsFitBudget(t *testing.T) {
 		checkLabel("toggleLabel(Эфемерно)", toggleLabel("👻 Эфемерно", on), 1)
 		// Одиночные (бюджет 33).
 		checkLabel("toggleLabel(Сводка)", toggleLabel("📊 Сводка", on), 1)
-		checkLabel("toggleLabel(Анонс молчунов)", toggleLabel("😴 Анонс молчунов", on), 1)
+		checkLabel("toggleLabel(Возвращение молчунов)", toggleLabel("😴 Возвращение молчунов", on), 1)
 		checkLabel("toggleLabel(ИИ-антиспам)", toggleLabel("🤖 ИИ-антиспам", on), 1)
 		checkLabel("toggleLabel(Карантин)", toggleLabel("🧫 Карантин новичков", on), 1)
 	}
@@ -123,6 +123,17 @@ func TestSettingsRowsFitBudget(t *testing.T) {
 	checkLabel("Назад к настройкам", "⬅️ Назад к настройкам", 1)
 	checkLabel("Выйти из чата", "🚪 Выйти из чата", 1)
 	checkLabel("К статистике", "⬅️ К статистике", 1)
+
+	b, _, _ := newFlowBot(t)
+	b.cfg.OwnerIDs = map[int64]struct{}{9: {}}
+	for _, row := range b.mainMenuKeyboard(9).InlineKeyboard {
+		checkRow("mainMenuKeyboard", row)
+	}
+	for _, list := range []string{"n", "w", "k", "b"} {
+		for _, row := range extendedStatsKeyboard(chatID, list, 0, 2, periodWeek).InlineKeyboard {
+			checkRow("extendedStatsKeyboard("+list+")", row)
+		}
+	}
 
 	// Ряд периода статистики: 3 кнопки, бюджет 10.
 	//

@@ -41,7 +41,7 @@ func TestSpamVotingRequiresReadableSettings(t *testing.T) {
 	}
 	runReport()
 	pressSpamVote(t, b, int64(vote.BotMsgID), voter)
-	if !strings.Contains(strings.Join(fc.callBodies("sendMessage"), ""), "Не удалось прочитать настройки репорта") ||
+	if !strings.Contains(strings.Join(fc.callBodies("sendMessage"), ""), "Не удалось прочитать настройки жалоб") ||
 		!strings.Contains(strings.Join(fc.callBodies("answerCallbackQuery"), ""), "Не удалось прочитать настройки голосования") {
 		t.Fatalf("settings errors did not produce retry feedback: %v", fc.callList())
 	}

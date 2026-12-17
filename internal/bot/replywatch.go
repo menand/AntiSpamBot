@@ -684,7 +684,7 @@ func (b *Bot) notifyReplyWatchProbeBroken(cause error) bool {
 		return false
 	}
 	text := fmt.Sprintf("\u26a0\ufe0f <b>Служебный чат для проверки ответов недоступен</b>\n"+
-		"<code>%s</code>\n\nПока служебный чат недоступен, пробы используют ЛС владельца.\n"+
+		"<code>%s</code>\n\nДля проверки ответов я временно отправляю копии в личку владельцу.\n"+
 		"Проверь права бота и REPLY_WATCH_CHAT_ID.",
 		html.EscapeString(truncateLabel(cause.Error(), replyWatchBrokenCauseLimit)))
 	return b.sendNotificationHTMLCtx(ctx, b.sortedOwnerIDs(), text, "reply watch probe broken")
@@ -784,7 +784,7 @@ func replyWatchDeletedBy(reason string) string {
 		if strings.HasPrefix(reason, "bot:") {
 			return "бот (неизвестное действие)"
 		}
-		return "не наш бот (юзер, админ или другой бот — неразличимо)"
+		return "не наш бот (участник, админ или другой бот — точно определить нельзя)"
 	}
 }
 

@@ -257,7 +257,7 @@ func renderStats(
 	}
 	// Общие счётчики спам-банов и команд учитывают все события периода.
 	if s.SpamBanned > 0 {
-		fmt.Fprintf(&sb, "🤖 <b>Забанено ИИ-антиспамом:</b> %d\n", s.SpamBanned)
+		fmt.Fprintf(&sb, "🤖 <b>Забанено за спам:</b> %d\n", s.SpamBanned)
 	}
 	if s.ModKicked > 0 || s.ModBanned > 0 {
 		fmt.Fprintf(&sb, "🛡 <b>Командами админов:</b> кикнуто %d, забанено %d\n",
@@ -273,7 +273,7 @@ func renderStats(
 			if uc.Secs >= 0 && uc.Secs <= 86400 {
 				d := time.Duration(uc.Secs) * time.Second
 				if d < time.Minute {
-					return fmt.Sprintf("%d. %s — за %d сек\n",
+					return fmt.Sprintf("%d. %s — за %d с\n",
 						i+1, mentionWithUsername(infos, uc.UserID), uc.Secs)
 				}
 				return fmt.Sprintf("%d. %s — за %s\n",
@@ -305,7 +305,7 @@ func renderStats(
 		})
 
 	// Список учитывает все баны периода, включая вердикты ИИ-антиспама.
-	appendUserList(&sb, "\n⛔️ <b>Забанены (вкл. ИИ-антиспам):</b>\n", banned, maxItems,
+	appendUserList(&sb, "\n⛔️ <b>Забанены (в том числе за спам):</b>\n", banned, maxItems,
 		func(i int, uc storage.UserCount) string {
 			return fmt.Sprintf("%d. %s%s\n", i+1,
 				mentionWithUsername(infos, uc.UserID),
@@ -313,10 +313,11 @@ func renderStats(
 		})
 
 	if p != periodAll {
-		fmt.Fprintf(&sb, "\n<i>Новичок — тот, кто прошёл капчу за последние %d дн.</i>", newcomerDays)
+		fmt.Fprintf(&sb, "\n<i>После прохождения капчи участник считается новичком %d %s.</i>",
+			newcomerDays, pluralRU(newcomerDays, "день", "дня", "дней"))
 	}
 	if p == periodAll {
-		fmt.Fprintf(&sb, "\n<i>События хранятся за последние ~180 дней, счётчики сообщений — за всё время.</i>")
+		fmt.Fprintf(&sb, "\n<i>История событий хранится около 180 дней, счётчики сообщений — за всё время.</i>")
 	}
 
 	return sb.String()

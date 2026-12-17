@@ -198,7 +198,7 @@ func TestReplyGreetingCurrentSpamConfirmation(t *testing.T) {
 	}
 	menu := renderStats(periodDay, "сегодня", s, 7, 0, nil, nil, nil, nil, nil)
 	digest := reportLine(storage.ChatInfo{ChatID: testChatID, Title: "Тест"}, s)
-	if !strings.Contains(menu, "В процессе: 1") || !strings.Contains(digest, "в процессе 1") {
+	if !strings.Contains(menu, "В процессе: 1") || !strings.Contains(digest, "ещё на проверке: 1") {
 		t.Fatalf("menu and DM digest disagree: %q / %q", menu, digest)
 	}
 }

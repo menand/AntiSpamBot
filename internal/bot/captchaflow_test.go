@@ -535,7 +535,7 @@ func TestJoinedLinePrecedence(t *testing.T) {
 			db.RememberChat(ctx, storage.ChatInfo{ChatID: chat, Title: "C", Type: "supergroup"}) //nolint:errcheck // test setup
 			db.RecordEvent(ctx, chat, user, storage.EventJoin, old, "")                          //nolint:errcheck // test setup
 		}, "самое раннее событие", ""},
-		{"ничего не известно — последний", func(*storage.DB) {}, "Вход: неизвестно", ""},
+		{"ничего не известно — последний", func(*storage.DB) {}, "Дата входа неизвестна", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -123,17 +123,17 @@ func formatProviderCheck(name, model string, spam bool, elapsed time.Duration, e
 	if err != nil {
 		tail := html.EscapeString(truncateLabel(err.Error(), 200))
 		if ru := friendlyProviderErr(err); ru != "" {
-			return fmt.Sprintf("❌ %s (%s) — ошибка за %.1f с: %s — <code>%s</code>",
+			return fmt.Sprintf("❌ %s (%s) — ошибка через %.1f с: %s — <code>%s</code>",
 				name, model, elapsed.Seconds(), ru, tail)
 		}
-		return fmt.Sprintf("❌ %s (%s) — ошибка за %.1f с: <code>%s</code>",
+		return fmt.Sprintf("❌ %s (%s) — ошибка через %.1f с: <code>%s</code>",
 			name, model, elapsed.Seconds(), tail)
 	}
 	verdict := "не спам"
 	if spam {
 		verdict = "спам"
 	}
-	return fmt.Sprintf("✅ %s (%s) — коннект есть: %.1f с, вердикт: %s",
+	return fmt.Sprintf("✅ %s (%s) — ответ за %.1f с, вердикт: %s",
 		name, model, elapsed.Seconds(), verdict)
 }
 

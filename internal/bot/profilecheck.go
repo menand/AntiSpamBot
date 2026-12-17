@@ -195,10 +195,10 @@ func buildProfileFacts(first, last, username, bio string, bioKnown bool, photos 
 
 func profileVoteText(mention string, yes, no, margin int) string {
 	return fmt.Sprintf(
-		"👤 %s вошёл(а) в чат, но профиль выглядит подозрительно. Забанить?\n\n"+
-			"Голосуйте кнопками — перевес в %d %s решает. Голос админа решает сразу.\n\n"+
+		"👤 Новый участник — %s. Профиль выглядит подозрительно. Забанить?\n\n"+
+			"%s\n\n"+
 			"🚫 Забанить: <b>%d</b> · ✅ Оставить: <b>%d</b>",
-		mention, margin, pluralRU(margin, "голос", "голоса", "голосов"), yes, no)
+		mention, voteRuleLine(margin), yes, no)
 }
 
 // profileVoteKeyboard — те же callback data sv:1/sv:0, что у спам-плашки:

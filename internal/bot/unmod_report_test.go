@@ -100,7 +100,7 @@ func TestFullunbanReportsAllChatsToOwner(t *testing.T) {
 	waitFor(t, func() bool { return fc.callCount("sendMessage") >= 2 })
 	sent := fc.callBodies("sendMessage")
 	if len(sent) != 2 || !strings.Contains(sent[0], "Разбан в этом чате подтверждён") ||
-		!strings.Contains(sent[0], "Запись в базе спамеров удалена") || !strings.Contains(sent[0], "Запускаю обход") {
+		!strings.Contains(sent[0], "Запись в базе спамеров удалена") || !strings.Contains(sent[0], "Проверю остальные чаты") {
 		t.Fatalf("missing separate local and queued outcomes: %v", sent)
 	}
 	if !strings.Contains(sent[1], `"chat_id":901`) || !strings.Contains(sent[1], "A Accepted» — разбан подтверждён") ||

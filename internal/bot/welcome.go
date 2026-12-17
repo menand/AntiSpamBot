@@ -125,7 +125,7 @@ func welcomeTextKindNoun(k welcomeMode) string {
 func welcomeTextActionNames(k welcomeMode) (resetLine, savedLine string) {
 	if k == welcomeReply {
 		return "Вернул стандартный текст проверки:",
-			"Сохранил! Так будет выглядеть сообщение-проверка:"
+			"Сохранил! Вот что увидит новичок:"
 	}
 	return "Вернул стандартное приветствие:",
 		"Сохранил! Так будет выглядеть приветствие:"

@@ -266,7 +266,7 @@ func (b *Bot) handleChatMenuCallback(ctx *th.Context, query telego.CallbackQuery
 			if !wasOn {
 				// Первое включение: настройки описывают механику, но не
 				// принятые trade-offs — доводим их до включающего.
-				alert = "Помни: офлайн-участник может не увидеть ни одного сообщения капчи, а кнопка «Впустить» админам недоступна."
+				alert = "Если участник не в сети, он может пропустить капчу и напоминания. Админы не увидят кнопку «Впустить»."
 			}
 			_ = b.api.AnswerCallbackQuery(ctx,
 				tu.CallbackQuery(query.ID).WithText(alert))
@@ -334,7 +334,7 @@ func (b *Bot) handleChatMenuCallback(ctx *th.Context, query telego.CallbackQuery
 			// screenNotice: повторное нажатие заменит прошлую отбивку, а
 			// сама панель настроек под ней останется на месте.
 			_, _ = b.sendScreen(ctx, query.Message.GetChat().ID, screenNotice,
-				"⚠️ Для включения ИИ-антиспама настройте хотя бы одного провайдера из AI_PROVIDER_ORDER на сервере.", false, nil)
+				"⚠️ Чтобы включить ИИ-антиспам, настрой хотя бы одного провайдера из AI_PROVIDER_ORDER на сервере.", false, nil)
 			return nil
 		}
 		if err := b.setSpamCheckEnabled(chatID, !s.SpamCheckEnabled); err != nil {
@@ -409,7 +409,7 @@ func (b *Bot) handleChatMenuCallback(ctx *th.Context, query telego.CallbackQuery
 		}
 		text := fmt.Sprintf(
 			"🚪 Выйти из чата «%s»?\n\n"+
-				"Бот перестанет работать в нём: капчи, статистика, ИИ-антиспам и ежедневные сводки.\n"+
+				"Я перестану проверять новичков и сообщения, собирать статистику и присылать ежедневные сводки.\n"+
 				"Статистика за прошлые периоды останется в архиве.",
 			html.EscapeString(b.chatTitle(ctx, chatID)))
 		kb := &telego.InlineKeyboardMarkup{InlineKeyboard: [][]telego.InlineKeyboardButton{{

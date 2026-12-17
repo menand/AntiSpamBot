@@ -127,7 +127,7 @@ func (b *Bot) handleApprovalCallback(ctx *th.Context, query telego.CallbackQuery
 		// вопроса по этому chat_id уже нет (см. promptMigratedApproval).
 		// Записывать статус заново нельзя — он оживил бы мёртвый чат.
 		b.replyToApproval(ctx, query.Message,
-			"ℹ️ Чат больше не в реестре бота (бот вышел или перенесён в супергруппу).")
+			"ℹ️ Чата больше нет в реестре. Возможно, я вышел из него или чат преобразовали в супергруппу.")
 		return nil
 	}
 
@@ -176,7 +176,7 @@ func (b *Bot) loserOfApprovalRace(ctx *th.Context, query telego.CallbackQuery, c
 	}
 	switch cur {
 	case storage.ChatApproved:
-		b.replyToApproval(ctx, query.Message, "✅ Чат уже включён другим владельцем")
+		b.replyToApproval(ctx, query.Message, "✅ Другой владелец уже одобрил чат")
 	case storage.ChatRejected:
 		b.ownerDMNotice(ctx, query.From.ID, "🚫 Чат уже отклонён другим владельцем.")
 	default:
@@ -302,9 +302,9 @@ func (b *Bot) endChatLeave(chatID int64) {
 const (
 	// Подсказки в чат, пока бот инертен в ожидании решения владельца:
 	// вопрос владельцам не доставлен никому vs доставлен хотя бы одному.
-	pendingHintAskStart = "🤖 Жду подтверждения владельца: напиши мне в личку команду /start — " +
-		"пришлю туда вопрос об этом чате. После подтверждения начну работать."
-	pendingHintWaiting = "🤖 Жду подтверждения владельца — как подтвердит, начну работу."
+	pendingHintAskStart = "🤖 Жду подтверждения владельца бота. Если ты владелец, отправь мне /start в личке — " +
+		"я пришлю запрос на подключение чата."
+	pendingHintWaiting = "🤖 Начну работу, когда владелец бота одобрит чат."
 )
 
 // askOwnerApproval — новый чат, добавленный не владельцем: помечаем pending и
@@ -378,7 +378,7 @@ func (b *Bot) sendOwnerApprovalPrompt(ctx context.Context, chatID int64, info st
 		return false, false
 	}
 	text := fmt.Sprintf(
-		"🤖 <b>Бота добавили в новый чат</b>\n%s\n%s\n\nРаботать боту в этом чате?",
+		"🤖 <b>Бота добавили в новый чат</b>\n%s\n%s\n\nНачать работу в этом чате?",
 		chatLinkHTML(info), adderLine)
 	kb := approvalKeyboard(chatID)
 	for ownerID := range b.cfg.OwnerIDs {

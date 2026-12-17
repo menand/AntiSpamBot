@@ -25,7 +25,7 @@ const maxGreetingRunes = 500
 // строку-требование стадии). {name} заменяется упоминанием новичка.
 const (
 	defaultGreetingText = "🎉 Добро пожаловать, {name}!"
-	defaultReplyText    = "привет {name}. добро пожаловать в чат. а ты точно не спамер? скажи как тебя в этот чат занесло?"
+	defaultReplyText    = "Привет, {name}! Добро пожаловать в чат! А ты точно не спамер? Расскажи, как тебя сюда занесло."
 )
 
 // quarantineNoticeLine объявляется в теле якоря: новичок сразу знает, что
@@ -244,10 +244,10 @@ func (b *Bot) cancelGreetingInputOnCommand(ctx context.Context, message telego.M
 	}
 	if _, kind, ok, expired := b.takeGreetingInput(message.From.ID); ok {
 		_, _ = b.sendScreen(ctx, message.Chat.ID, screenPrompt,
-			fmt.Sprintf("Ок, ввод текста %s отменён.", welcomeTextKindNoun(kind)), true, nil)
+			fmt.Sprintf("Ввод текста %s отменён.", welcomeTextKindNoun(kind)), true, nil)
 	} else if expired {
 		_, _ = b.sendScreen(ctx, message.Chat.ID, screenPrompt,
-			fmt.Sprintf("⌛ Запрос на текст %s устарел (лимит 15 минут) — текст не сохранён. Нажми ✏️ в настройках ещё раз.",
+			fmt.Sprintf("⌛ Запрос на текст %s устарел. Прошло 15 минут, и текст не сохранился. Снова нажми ✏️ в настройках.",
 				welcomeTextKindNoun(kind)), true, nil)
 	}
 }
@@ -306,7 +306,7 @@ func (b *Bot) handlePrivateText(ctx *th.Context, message telego.Message) error {
 	if expired {
 		// Единственный abort-путь без ответа был бы здесь — а именно тут
 		// админ мог 20 минут сочинять текст. Честно скажем, что не сохранили.
-		_, _ = reply(fmt.Sprintf("⌛ Запрос на текст %s устарел (лимит 15 минут) — текст не сохранён. Нажми ✏️ в настройках ещё раз.", noun))
+		_, _ = reply(fmt.Sprintf("⌛ Запрос на текст %s устарел. Прошло 15 минут, и текст не сохранился. Снова нажми ✏️ в настройках.", noun))
 		return nil
 	}
 	if !ok {
@@ -346,12 +346,12 @@ func (b *Bot) handlePrivateText(ctx *th.Context, message telego.Message) error {
 		return nil
 	case strings.HasPrefix(text, "/"):
 		// Любая команда (включая /cancel) отменяет флоу ввода.
-		_, _ = reply(fmt.Sprintf("Ок, ввод текста %s отменён.", noun))
+		_, _ = reply(fmt.Sprintf("Ввод текста %s отменён.", noun))
 		return nil
 	case text == "-":
 		if err := b.setWelcomeText(chatID, kind, nil, nil); err != nil {
 			b.log.Warn("reset welcome text", "err", err, "chat", chatID, "kind", kind)
-			_, _ = reply("Не получилось сохранить, попробуй ещё раз.")
+			_, _ = reply("Не получилось сохранить текст. Попробуй ещё раз.")
 			return nil
 		}
 		_, _ = reply(resetLine + "\n\n" + b.welcomePreview(chatID, kind, message.From))
@@ -372,7 +372,7 @@ func (b *Bot) handlePrivateText(ctx *th.Context, message telego.Message) error {
 
 	if len([]rune(saved)) > maxGreetingRunes {
 		// Тот же условный перевзвод, что и в пустой ветке.
-		lead := fmt.Sprintf("⚠️ Слишком длинно (больше %d символов) — сократи и пришли ещё раз.", maxGreetingRunes)
+		lead := fmt.Sprintf("⚠️ В тексте больше %d символов. Сократи его и пришли ещё раз.", maxGreetingRunes)
 		promptID, err := rePrompt(lead)
 		if err != nil {
 			b.log.Warn("send welcome input re-prompt", "err", err, "chat", chatID)
@@ -384,7 +384,7 @@ func (b *Bot) handlePrivateText(ctx *th.Context, message telego.Message) error {
 
 	if err := b.setWelcomeText(chatID, kind, &saved, entJSON); err != nil {
 		b.log.Warn("set welcome text", "err", err, "chat", chatID, "kind", kind)
-		_, _ = reply("Не получилось сохранить, попробуй ещё раз.")
+		_, _ = reply("Не получилось сохранить текст. Попробуй ещё раз.")
 		return nil
 	}
 	_, _ = reply(savedLine + "\n\n" + b.welcomePreview(chatID, kind, message.From))
@@ -411,7 +411,7 @@ func (b *Bot) welcomeInputPromptText(ctx context.Context, chatID int64, s storag
 	}
 	extra := ""
 	if kind == welcomeReply {
-		extra = "Строка «напиши пару слов по делу…» и кнопки для админов добавятся сами.\n"
+		extra = "Я добавлю просьбу написать пару слов по делу и кнопки для админов.\n"
 	}
 	if lead != "" {
 		lead += "\n\n"

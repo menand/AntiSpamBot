@@ -102,7 +102,7 @@ func (b *Bot) sendDMReport(ctx context.Context, userID int64, from, until time.T
 	}
 
 	var sb strings.Builder
-	sb.WriteString("📬 <b>Итог дня по чатам</b> (вчера)\n")
+	sb.WriteString("📬 <b>Итоги по чатам за вчерашний день</b>\n")
 	budget := reportRuneBudget
 	lines := 0
 	for i, c := range chats {
@@ -189,7 +189,7 @@ func (b *Bot) deliverDMReport(ctx context.Context, userID int64, day string, mes
 
 // reportLine — однострочная сводка чата для ЛС-отчёта: только счётчики, без
 // имён и топов («без излишних деталей»). Бан = обычные + спам-вердикты.
-// Хвост — «из вступивших в процессе N» (тот же показатель, что на экране статистики)
+// Хвост — «ещё на проверке: N» (тот же показатель, что на экране статистики)
 // и «сообщений: M» всегда. Пустота — как в digestHasContent: день с
 // сообщениями, но без событий воронки не называется «без событий».
 func reportLine(c storage.ChatInfo, s storage.Stats) string {
@@ -203,23 +203,23 @@ func reportLine(c storage.ChatInfo, s storage.Stats) string {
 	case funnel+msgs == 0:
 		return fmt.Sprintf("%s — без событий", link)
 	case funnel == 0:
-		return fmt.Sprintf("%s — сообщений: %d, событий воронки нет", link, msgs)
+		return fmt.Sprintf("%s — сообщений: %d, других событий нет", link, msgs)
 	}
-	line := fmt.Sprintf("%s — вступило %d, прошло %d, вышли сами %d, кик %d, бан %d",
+	line := fmt.Sprintf("%s — вступили: %d, прошли проверку: %d, вышли сами: %d, киков: %d, банов: %d",
 		link, s.Joined, s.Passed, s.Left, s.Kicked, banned)
-	// Скобка «из них спам» — сразу за «бан N» (к нему и относится), дальше
+	// Скобка «за спам» — сразу за «банов: N» (к нему и относится), дальше
 	// хвосты воронки и счётчик сообщений.
 	if s.SpamBanned > 0 {
-		line += fmt.Sprintf(" (из них спам %d)", s.SpamBanned)
+		line += fmt.Sprintf(" (за спам: %d)", s.SpamBanned)
 	}
 	if modActs > 0 {
-		line += fmt.Sprintf(", админ-команды %d", modActs)
+		line += fmt.Sprintf(", киков и банов по команде админа: %d", modActs)
 	}
 	if s.Aborted > 0 {
-		line += fmt.Sprintf(", не проверено %d", s.Aborted)
+		line += fmt.Sprintf(", не удалось проверить: %d", s.Aborted)
 	}
 	if s.Pending > 0 || s.LegacyPendingEstimate {
-		line += fmt.Sprintf(", из вступивших в процессе %d", s.Pending)
+		line += fmt.Sprintf(", ещё на проверке: %d", s.Pending)
 		if s.LegacyPendingEstimate {
 			line += " (оценка по истории)"
 		}

@@ -125,7 +125,7 @@ func TestSendGreetingAnchorModes(t *testing.T) {
 		s := storage.ChatSettings{ReplyCheckEnabled: true}
 		b.sendGreetingAnchor(ctx, s, welcomeReply, testChatID, testUserID, 0, 1)
 		body := fc.callBodies("sendMessage")[0]
-		if !strings.Contains(body, "а ты точно не спамер") {
+		if !strings.Contains(body, "А ты точно не спамер? Расскажи, как тебя сюда занесло.") {
 			t.Errorf("built-in reply text expected, got: %s", body)
 		}
 	})

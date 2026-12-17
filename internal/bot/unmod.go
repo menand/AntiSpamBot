@@ -36,23 +36,23 @@ type unmodAction struct {
 
 var unmodActions = map[string]unmodAction{
 	"u": {kinds: []storage.EventKind{storage.EventBan, storage.EventSpamBan},
-		title: "🚫 Последние забаненные",
-		empty: "Банов не помню — некого разбанивать."},
+		title: "🚫 Недавно забаненные участники",
+		empty: "В истории чата нет банов."},
 	// Полный разбан: тот же список источников, что у «u», но действие
 	// снимает баны во ВСЕХ чатах бота и чистит глобальную базу спамеров.
 	"f": {kinds: []storage.EventKind{storage.EventBan, storage.EventSpamBan},
-		title: "🌍 Последние забаненные (полный разбан)",
-		empty: "Банов не помню — некого полностью разбанивать."},
+		title: "🌍 Недавно забаненные участники (полный разбан)",
+		empty: "В истории чата нет банов."},
 	"m": {kinds: []storage.EventKind{storage.EventMute},
-		title: "🔇 Последние замьюченные",
-		empty: "Мьютов не помню — некого размьючивать."},
+		title: "🔇 Недавние мьюты",
+		empty: "В истории чата нет мьютов."},
 	// «Провалившие проверку входа» — кики/баны с причиной captcha|noreply
 	// (noreply = режим «ответь на приветствие»); спам-баны и ручные
 	// /kick|/ban сюда не попадают.
 	"w": {kinds: []storage.EventKind{storage.EventKick, storage.EventBan},
 		reasons: []string{storage.ReasonCaptcha, storage.ReasonNoReply},
-		title:   "🧩 Последние провалившие проверку входа",
-		empty:   "Проваливших проверку входа не помню — некого добавлять в доверенных."},
+		title:   "🧩 Участники, которые недавно не прошли проверку при входе",
+		empty:   "В истории чата нет участников, которые не прошли проверку при входе."},
 }
 
 func (b *Bot) handleUnbanCommand(ctx *th.Context, message telego.Message) error {
@@ -80,20 +80,20 @@ func (b *Bot) handleUnmodCommand(ctx *th.Context, message telego.Message, action
 		return nil
 	}
 	if action == "f" && !b.isOwner(message.From.ID) {
-		b.refuseAndDelete(ctx, message, "Полный разбан доступен владельцу бота. Для этого чата используйте /unban.")
+		b.refuseAndDelete(ctx, message, "Полный разбан доступен владельцу бота. Для этого чата используй /unban.")
 		return nil
 	}
 	// Снятие мьюта — RestrictChatMember, он работает только в супергруппах
 	// (тот же честный гейт, что у /mute). Просили же РАЗМьютить — копия
 	// «Мьют работает…» сбивала с толку.
 	if action == "m" && message.Chat.Type != "supergroup" {
-		b.refuseAndDelete(ctx, message, "Мьют и размьют работают только в супергруппах.")
+		b.refuseAndDelete(ctx, message, "Снять мьют можно только в супергруппах.")
 		return nil
 	}
 	a := unmodActions[action]
 
 	// Форма с целью: действие сразу, без плашки.
-	if targetID, _, found := b.resolveModTarget(message); found {
+	if targetID, _, found := b.resolveTarget(message, action == "u"); found {
 		// Тот же гард, что у наказывающих команд: unban/unmute/whitelist —
 		// тоже действия над юзером, и целиться ими в админа/владельца/себя
 		// нельзя (release снял бы админу посторонние ограничения).
@@ -183,7 +183,7 @@ func unmodListView(title, action string, recent []storage.RecentUser, infos map[
 		fmt.Fprintf(&sb, "%d. %s — %s назад\n", i+1,
 			mentionWithUsername(infos, r.UserID), humanDurationRU(time.Since(r.At)))
 	}
-	sb.WriteString("\nВыбери кнопкой, к кому применить.")
+	sb.WriteString("\nНажми кнопку с номером участника.")
 
 	var rows [][]telego.InlineKeyboardButton
 	var row []telego.InlineKeyboardButton //nolint:prealloc // row is built incrementally with dynamic grouping
@@ -224,7 +224,7 @@ func (b *Bot) execUnmod(action string, chatID, targetID int64, full *fullUnbanRe
 	defer unlock()
 
 	if err := b.checkManualMute(b.runCtx, chatID, targetID); err != nil {
-		return "Бот сверяет предыдущий мут. Повторите команду после сверки.", err
+		return "Я ещё проверяю, действует ли предыдущий мьют. Повтори команду чуть позже.", err
 	}
 	mention := b.mentionFor(targetID)
 
@@ -271,7 +271,7 @@ func (b *Bot) execUnmod(action string, chatID, targetID int64, full *fullUnbanRe
 	return "", fmt.Errorf("unknown unmod action %q", action)
 }
 
-const fullUnbanAnnouncement = "\nЗапускаю обход остальных чатов. Итог отправлю в ЛС."
+const fullUnbanAnnouncement = "\nПроверю остальные чаты и отправлю результат в ЛС."
 
 type fullUnbanRequest struct {
 	chats    []storage.ChatInfo
@@ -288,7 +288,7 @@ func (b *Bot) startFullUnbanFanout(userID, requesterID int64, full fullUnbanRequ
 func (b *Bot) fullUnbanEverywhere(userID, requesterID int64, full fullUnbanRequest) {
 	if full.listErr != nil {
 		b.log.Warn("fullunban: list chats", "err", full.listErr)
-		b.sendFullUnbanResult(requesterID, "Не удалось получить список чатов для обхода.")
+		b.sendFullUnbanResult(requesterID, "Не удалось получить список чатов.")
 		return
 	}
 	chats := full.chats
@@ -305,10 +305,10 @@ func (b *Bot) fullUnbanEverywhere(userID, requesterID int64, full fullUnbanReque
 		lines = append(lines, chatLinkHTML(chat)+" — "+results[i])
 	}
 	if len(lines) == 0 {
-		b.sendFullUnbanResult(requesterID, "Других обслуживаемых чатов нет.")
+		b.sendFullUnbanResult(requesterID, "Других чатов, где работает бот, нет.")
 		return
 	}
-	header := "🌍 <b>Итоги обхода для " + b.mentionFor(userID) + "</b>\n"
+	header := "🌍 <b>Результаты полного разбана — " + b.mentionFor(userID) + "</b>\n"
 	var body strings.Builder
 	body.WriteString(header)
 	budget := reportRuneBudget
@@ -349,7 +349,7 @@ func (b *Bot) execFullUnban(ctx context.Context, chatID, userID int64, origin bo
 		return "чат больше не обслуживается", fmt.Errorf("chat %d no longer serviceable", chatID)
 	}
 	if err := b.checkManualMute(ctx, chatID, userID); err != nil {
-		return "Бот сверяет предыдущий мут. Повторите команду после сверки.", err
+		return "Я ещё проверяю, действует ли предыдущий мьют. Повтори команду чуть позже.", err
 	}
 	action := storage.AdmissionUnbanChat
 	var wasSpamBanned bool
@@ -465,7 +465,7 @@ func (b *Bot) handleModChoiceCallback(ctx *th.Context, query telego.CallbackQuer
 			WithText("Полный разбан доступен владельцу бота.").WithShowAlert())
 		return nil
 	}
-	// Лёгкий гард цели без якоря-команды (кнопка): не бот, не сам нажавший,
+	// Лёгкий гард цели без якоря-команды (кнопка): не сам бот, не нажавший,
 	// не админ/владелец, не сервисный/канальный id. Отказ — тостом:
 	// реплаять не на что. Последний случай зеркалит хвост guardModTarget
 	// (modcmd.go): сегодня RecentEventUsers таких id не выдаёт, но первый же
@@ -480,7 +480,7 @@ func (b *Bot) handleModChoiceCallback(ctx *th.Context, query telego.CallbackQuer
 		_ = b.api.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).
 			WithText("Себя-то за что?").WithShowAlert())
 		return nil
-	case targetID == telegramServiceUserID || targetID <= 0:
+	case !isParticipantID(targetID):
 		_ = b.api.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).
 			WithText("Это не участник чата.").WithShowAlert())
 		return nil
@@ -488,7 +488,7 @@ func (b *Bot) handleModChoiceCallback(ctx *th.Context, query telego.CallbackQuer
 	admin, verified := b.chatManager(ctx, targetID, chatID)
 	if !verified {
 		_ = b.api.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).
-			WithText("Не удалось проверить роль участника. Попробуйте позже.").WithShowAlert())
+			WithText("Не удалось проверить роль участника. Попробуй позже.").WithShowAlert())
 		return nil
 	}
 	if admin {

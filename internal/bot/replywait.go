@@ -145,12 +145,12 @@ func (b *Bot) handleJunkReply(m *telego.Message, p *replyPending) {
 // исполнимым: человек, машинально написавший «+», должен увидеть, как
 // выглядит валидный ответ.
 func junkReplyHintText(extended, deleted bool) string {
-	text := "🙈 Это не считается ответом: нужен текст с парой слов по делу — «+», смайлики, стикеры и медиа без подписи не засчитываются. Например: «планирую бегать» или «ещё не бегала»."
+	text := "🙈 Это не считается ответом. Напиши пару слов по делу. Например, «Планирую бегать» или «Ещё не бегала». «+», смайлики, стикеры и медиа без подписи не засчитываются."
 	if deleted {
 		text += " Сообщение удалено."
 	}
 	if extended {
-		text += fmt.Sprintf(" ⏱ Даю ещё %d минут.", int(junkReplyExtend/time.Minute))
+		text += fmt.Sprintf(" ⏱ Даю ещё %s.", minutesAcc(int(junkReplyExtend/time.Minute)))
 	}
 	return text
 }

@@ -141,7 +141,7 @@ func (b *Bot) handleExtendedStatsCallback(ctx *th.Context, query telego.Callback
 			storage.EventBan, storage.EventSpamBan); err != nil {
 			b.log.Warn("ext stats: count event users (banned)", "err", err, "chat", chatID)
 		}
-		header = "⛔️ <b>Забанены (вкл. ИИ-антиспам)</b>"
+		header = "⛔️ <b>Забанены (в том числе за спам)</b>"
 	default:
 		return nil
 	}
@@ -156,7 +156,7 @@ func (b *Bot) handleExtendedStatsCallback(ctx *th.Context, query telego.Callback
 	fmt.Fprintf(&sb, "<b>%s</b>\n\n%s\n\n", b.chatLink(ctx, chatID), header)
 
 	if len(items) == 0 {
-		sb.WriteString("<i>Пусто за выбранный период.</i>")
+		sb.WriteString("<i>За выбранный период нет данных.</i>")
 	} else {
 		for i, uc := range items {
 			renderExtendedUserLine(&sb, i, uc, list, offset, infos)
@@ -180,7 +180,7 @@ func renderExtendedUserLine(sb *strings.Builder, i int, uc storage.UserCount, li
 		if uc.Secs >= 0 && uc.Secs <= 86400 {
 			d := time.Duration(uc.Secs) * time.Second
 			if d < time.Minute {
-				fmt.Fprintf(sb, "%d. %s — за %d сек\n",
+				fmt.Fprintf(sb, "%d. %s — за %d с\n",
 					num, mentionWithUsername(infos, uc.UserID), uc.Secs)
 				return
 			}
@@ -213,7 +213,7 @@ func extendedStatsKeyboard(chatID int64, list string, page, totalPages int, p st
 	}
 	rows := [][]telego.InlineKeyboardButton{
 		{tab("n", "👥 Новички"), tab("w", "🏆 Топ")},
-		{tab("k", "🚫 Кикн."), tab("b", "⛔️ Баны")},
+		{tab("k", "🚫 Кики и баны"), tab("b", "⛔️ Баны")},
 	}
 	if totalPages > 1 {
 		var nav []telego.InlineKeyboardButton

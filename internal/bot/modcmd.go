@@ -15,6 +15,9 @@ import (
 	"github.com/menand/AntiSpamBot/internal/storage"
 )
 
+const modTargetHint = " Ответь командой на сообщение участника или на моё приветствие для него. " +
+	"Можно также указать @username, если я уже видел участника в чате."
+
 // handleKickCommand / handleBanCommand — админские команды модерации в чате.
 // /ban банит навсегда, /kick кикает (с возможностью перезайти); обе стирают
 // все сообщения цели. Доступ — админ чата (в т.ч. анонимный) или владелец
@@ -33,16 +36,14 @@ func (b *Bot) handleModCommand(ctx *th.Context, message telego.Message, permanen
 	if !ok {
 		return nil
 	}
-	action := "кик"
+	action, question := "кик", "Не понял, кого кикнуть."
 	if permanent {
-		action = "бан"
+		action, question = "бан", "Не понял, кого забанить."
 	}
 
-	targetID, targetMsgID, ok := b.resolveModTarget(message)
+	targetID, targetMsgID, ok := b.resolveTarget(message, true)
 	if !ok {
-		b.refuseAndDelete(ctx, message,
-			"Не понял, кого "+action+"ать. Ответь командой на сообщение юзера "+
-				"или на моё приветствие о нём, либо укажи @username (я должен был его видеть).")
+		b.refuseAndDelete(ctx, message, question+modTargetHint)
 		return nil
 	}
 	if !b.guardModTarget(ctx, message, targetID) {
@@ -67,7 +68,7 @@ func (b *Bot) handleModCommand(ctx *th.Context, message telego.Message, permanen
 	}
 	defer unlock()
 	if err := b.checkManualMute(mctx, chatID, targetID); err != nil {
-		b.sendPlainCtx(mctx, chatID, threadOf(message), b.modReceiver(chatID, message), "Бот сверяет предыдущий мут. Повторите команду после сверки.")
+		b.sendPlainCtx(mctx, chatID, threadOf(message), b.modReceiver(chatID, message), "Я ещё проверяю, действует ли предыдущий мьют. Повтори команду чуть позже.")
 		return nil
 	}
 	reason := storage.ReasonModPrefix + fmt.Sprintf("%d", message.From.ID)
@@ -95,7 +96,7 @@ func (b *Bot) handleModCommand(ctx *th.Context, message telego.Message, permanen
 			text := "Кик не выполнен."
 			current, pending, readErr := b.db.GetPunishment(mctx, chatID, targetID)
 			if readErr != nil {
-				text = "Кик не подтверждён. Не удалось сверить, сохранена ли заявка."
+				text = "Кик не подтверждён. Не удалось проверить, сохранена ли заявка."
 			} else if pending && current.Generation == decision.Generation && current.Reason == reason {
 				text = "Кик не подтверждён. Бот сверит заявку перед повтором."
 			}
@@ -126,31 +127,6 @@ func (b *Bot) handleModCommand(ctx *th.Context, message telego.Message, permanen
 	return nil
 }
 
-// handleDeleteCommand — /del и /delete: тихо удалить сообщение, на которое
-// реплайнули, и саму команду. Только админ чата / владелец бота; никаких
-// подтверждений и событий — ноль флуда по требованию. Без реплая удаляется
-// только сама команда.
-func (b *Bot) handleDeleteCommand(ctx *th.Context, message telego.Message) error {
-	chatID, ok := b.modPrologue(ctx, message)
-	if !ok {
-		return nil
-	}
-	// ForumTopicCreated: в форумах сообщение без явного реплая несёт неявный
-	// reply_to_message на корень топика — его удалять нельзя.
-	if r := message.ReplyToMessage; r != nil && r.ForumTopicCreated == nil {
-		if err := b.deleteMessage(b.runCtx, chatID, r.MessageID); err != nil {
-			b.log.Debug("delete target via /del", "err", err, "chat", chatID)
-		} else {
-			b.markReplyWatchDeletedByMessage(chatID, r.MessageID, replyWatchDeletedByDel)
-		}
-	}
-	if err := b.deleteMessage(b.runCtx, chatID, message.MessageID); err != nil {
-		b.log.Debug("delete /del command", "err", err, "chat", chatID)
-	}
-	b.log.Info("del command", "chat", chatID, "by", message.From.ID)
-	return nil
-}
-
 // handleMuteCommand — /mute <N[m|h|d]>: рид-онли на срок, цель — реплаем или
 // @username (тот же резолв, что у /kick|/ban). Размьючивает сам Telegram по
 // until_date — рестарты бота на это не влияют.
@@ -168,15 +144,13 @@ func (b *Bot) handleMuteCommand(ctx *th.Context, message telego.Message) error {
 	d, ok := parseMuteDuration(message.Text)
 	if !ok {
 		b.refuseAndDelete(ctx, message,
-			"Не понял срок. Примеры: /mute 45, /mute 45m, /mute 3h, /mute 5d — "+
-				"реплаем на сообщение юзера или с @username.")
+			"Укажи срок в минутах, часах или днях. Например, /mute 45, /mute 45m, /mute 3h или /mute 5d."+modTargetHint)
 		return nil
 	}
 	targetID, _, ok := b.resolveModTarget(message)
 	if !ok {
 		b.refuseAndDelete(ctx, message,
-			"Не понял, кого мьютить. Ответь командой на сообщение юзера "+
-				"или укажи @username (я должен был его видеть).")
+			"Не понял, кому запретить писать."+modTargetHint)
 		return nil
 	}
 	if !b.guardModTarget(ctx, message, targetID) {
@@ -203,7 +177,7 @@ func (b *Bot) handleMuteCommand(ctx *th.Context, message telego.Message) error {
 	if errors.Is(err, errMuteUnconfirmed) {
 		b.log.Warn("mute confirmation pending", "err", err, "chat", chatID, "target", targetID)
 		b.sendPlainCtx(mctx, chatID, threadOf(message), b.modReceiver(chatID, message),
-			"Мьют сохранён. Бот сверит результат с Telegram, исходный срок сохранится.")
+			"Срок мьюта сохранён. Я проверю в Telegram, применилось ли ограничение.")
 		return nil
 	}
 	if err != nil {
@@ -218,7 +192,7 @@ func (b *Bot) handleMuteCommand(ctx *th.Context, message telego.Message) error {
 		})
 		return nil
 	}
-	b.sendHTMLCtx(mctx, chatID, threadOf(message), b.modReceiver(chatID, message), "🔇 "+b.mentionFor(targetID)+" в рид-онли на "+muteLabel(d)+".")
+	b.sendHTMLCtx(mctx, chatID, threadOf(message), b.modReceiver(chatID, message), "🔇 "+b.mentionFor(targetID)+" не сможет писать в чат "+muteLabel(d)+".")
 	b.log.Info("mute command", "chat", chatID, "target", targetID,
 		"minutes", int(d.Minutes()), "by", message.From.ID)
 	return nil
@@ -228,6 +202,10 @@ func (b *Bot) handleMuteCommand(ctx *th.Context, message telego.Message) error {
 // chatServiceable, отсев чужих адресатов (/cmd@ДругойБот), доступ. Возвращает
 // ok=false, если команду надо проигнорировать или отказ уже отправлен.
 func (b *Bot) modPrologue(ctx *th.Context, message telego.Message) (int64, bool) {
+	return b.checkModAccess(ctx, message, false)
+}
+
+func (b *Bot) checkModAccess(ctx *th.Context, message telego.Message, deleteOnly bool) (int64, bool) {
 	if message.Chat.Type != "group" && message.Chat.Type != "supergroup" {
 		return 0, false
 	}
@@ -238,40 +216,43 @@ func (b *Bot) modPrologue(ctx *th.Context, message telego.Message) (int64, bool)
 	if !b.commandForUs(message.Text) {
 		return 0, false
 	}
-	// Бот должен иметь право «Блокировка пользователей» — иначе модерация
-	// не работает (кик/бан/мьют требуют restrict). Проверяем ДО всего остального.
-	canRestrict, verified := b.botCanRestrict(ctx, chatID)
-	if !verified {
+	// От имени самой группы может писать анонимный админ. У канала
+	// и других служебных отправителей права выполнять команды нет.
+	anonymous := message.SenderChat != nil && message.SenderChat.ID == chatID
+	if !anonymous && (message.SenderChat != nil || message.From.IsBot ||
+		message.From.ID == telegramServiceUserID || message.IsAutomaticForward) {
 		return 0, false
 	}
-	if !canRestrict {
-		b.refuseAndDelete(ctx, message, "⚠️ У бота нет права «Блокировка пользователей» — модерация недоступна. Выдай админку с нужными тумблерами.")
+	canRestrict, canDelete, err := b.botModRights(ctx, message.Chat)
+	if err != nil {
+		if deleteOnly {
+			b.deleteFailure(message, "bot_rights", "Не удалось проверить мои права на удаление. Попробуй позже.", err)
+		} else {
+			b.log.Debug("bot moderation rights", "err", err, "chat", chatID)
+		}
 		return 0, false
 	}
-	// Анонимный админ пишет от имени самого чата (sender_chat == чат) —
-	// getChatMember его не различает, но право модерации у него есть. Ветвь
-	// ДО бот-фильтров: его From — как раз бот (GroupAnonymousBot).
-	if sc := message.SenderChat; sc != nil && sc.ID == chatID {
-		return chatID, true
-	}
-	// Боты, сервисный «Telegram» и автофорварды привязанного канала команд
-	// не исполняют и наказанием не punished: их From серверно подлинный, но
-	// это не рука участника (иначе текст поста канала «/mute …» замьютил бы
-	// самого канал-бота с публичным «не балуйся»).
-	if message.From.IsBot || message.From.ID == telegramServiceUserID ||
-		message.IsAutomaticForward {
+	if !deleteOnly && !canRestrict {
+		b.refuseAndDelete(ctx, message, "⚠️ Для модерации мне нужно право «Блокировка пользователей». Включи его в настройках администратора.")
 		return 0, false
 	}
-	if b.isOwner(message.From.ID) {
-		return chatID, true
+	if !anonymous {
+		admin, verified := b.chatManager(ctx, message.From.ID, chatID)
+		if !verified {
+			if deleteOnly {
+				b.deleteFailure(message, "caller_rights", "Не удалось проверить твои права администратора. Попробуй позже.", nil)
+			}
+			return 0, false
+		}
+		if !admin {
+			if canRestrict {
+				b.punishNonAdmin(ctx, message)
+			}
+			return 0, false
+		}
 	}
-	// И исполнение команды, и наказание требуют свежего подтверждения роли.
-	isAdmin, sure := b.isChatAdminFresh(ctx, chatID, message.From.ID)
-	if !sure {
-		return 0, false
-	}
-	if !isAdmin {
-		b.punishNonAdmin(ctx, message)
+	if deleteOnly && !canDelete {
+		b.deleteFailure(message, "bot_rights", "Мне нужно право «Удаление сообщений». Включи его в настройках администратора.", nil)
 		return 0, false
 	}
 	return chatID, true
@@ -353,28 +334,29 @@ func (b *Bot) handleGroupHelpCommand(_ *th.Context, message telego.Message) erro
 
 // groupCommandsList — перечень групповых команд; ЕДИНЫЙ источник для
 // групповой справки (/help в чате) и полной ЛС-справки (helpText в menu.go) —
-// при добавлении команды списки не разъезжаются. /spam — единственная команда
-// не-админов (порог доверия, без наказаний); /info формально админская:
-// не-админ карается punishNonAdmin, как и за модкоманды.
-const groupCommandsList = "/spam — репорт на спамера (реплаем; могут все участники с историей сообщений; репорт админа банит сразу)\n" +
+// при добавлении команды списки не разъезжаются. Для /spam действует порог
+// доверия, а для /info нужны права админа, как и для команд модерации.
+const groupCommandsList = "/help — справка по командам\n" +
 	"/whatsnew — что нового в боте\n" +
-	"\nКоманды админов:\n" +
-	"/info @user — карточка юзера: вход, активность, нарушения\n" +
-	"/kick — кикнуть (реплаем на сообщение или @username)\n" +
-	"/ban — забанить навсегда и стереть сообщения\n" +
-	"/mute 30 | 2h | 3d — рид-онли на срок\n" +
-	"/del — тихо удалить сообщение (реплаем)\n" +
-	"/unban — разбанить (список последних банов или @username)\n" +
-	"/unmute — снять мьют (список или @username)\n" +
-	"/whitelist — впускать без капчи (список или @username)\n" +
-	"/trust — досрочно снять карантин новичка (реплаем или @username)\n" +
-	"\nКоманды владельца бота:\n" +
-	"/fullunban — снять баны во всех чатах бота и вычеркнуть из базы спамеров\n" +
-	"/replywithbot &lt;текст&gt; (алиас /rwb) — ответить от имени бота на сообщение юзера (реплаем)"
+	"/spam — пожаловаться на спам в ответ на сообщение или приветствие. Участники с историей сообщений могут открыть голосование. По жалобе админа или владельца бота я сразу баню спамера.\n" +
+	"\nКоманды админов\n" +
+	"Ответь командой на сообщение участника или на моё приветствие для него. Можно также указать @username.\n" +
+	"/info — посмотреть дату входа, активность и нарушения\n" +
+	"/kick — исключить участника и удалить его сообщения. Участник сможет вернуться.\n" +
+	"/ban — забанить навсегда и удалить сообщения\n" +
+	"/mute 30 | 2h | 3d — запретить писать на 30 минут, 2 часа или 3 дня\n" +
+	"/trust — досрочно снять карантин\n" +
+	"/del — удалить сообщение, на которое ты отвечаешь\n" +
+	"\nВыбери участника из списка или укажи @username.\n" +
+	"/unban — снять бан в этом чате\n" +
+	"/unmute — снять мьют\n" +
+	"/whitelist — разрешить вход без капчи\n" +
+	"\nКоманды владельца бота\n" +
+	"/fullunban — снять баны во всех чатах бота и удалить участника из базы спамеров\n" +
+	"/replywithbot &lt;текст&gt; или /rwb &lt;текст&gt; — ответить на сообщение от имени бота"
 
 func (b *Bot) groupHelpText() string {
-	t := "🛡 <b>Команды бота</b> (/spam доступна всем участникам с историей сообщений):\n" + groupCommandsList +
-		"\n/help — эта справка (видна только тебе)"
+	t := "🛡 <b>Команды бота</b>\n\n" + groupCommandsList
 	if b.me != nil && b.me.Username != "" {
 		t += "\n\nСтатистика и настройки — в ЛС: @" + b.me.Username
 	}
@@ -396,7 +378,7 @@ func threadOf(message telego.Message) int {
 	return 0
 }
 
-// guardModTarget — общие защиты модкоманд: не бот, не сам вызывающий, не
+// guardModTarget — общие защиты модкоманд: не сам бот, не вызывающий, не
 // другой админ/владелец. false = цель трогать нельзя, отказ уже отправлен.
 func (b *Bot) guardModTarget(ctx *th.Context, message telego.Message, targetID int64) bool {
 	if b.me != nil && targetID == b.me.ID {
@@ -407,16 +389,13 @@ func (b *Bot) guardModTarget(ctx *th.Context, message telego.Message, targetID i
 		b.replyTo(ctx, message, "Себя-то за что? 🙂")
 		return false
 	}
-	// Сервисный «Telegram»/канальные id (≤ 0): наказание всё равно упало бы
-	// об API с ложным «проверь мои права» — отказываем честно и сразу. Это
-	// последняя линия после резолвера: @username-путь не видит IsBot цели.
-	if targetID == telegramServiceUserID || targetID <= 0 {
+	if !isParticipantID(targetID) {
 		b.replyTo(ctx, message, "Это не участник чата — наказать не получится.")
 		return false
 	}
 	admin, verified := b.chatManager(ctx, targetID, message.Chat.ID)
 	if !verified {
-		b.replyTo(ctx, message, "Не удалось проверить роль участника. Попробуйте позже.")
+		b.replyTo(ctx, message, "Не удалось проверить роль участника. Попробуй позже.")
 		return false
 	}
 	if admin {
@@ -463,7 +442,7 @@ func parseMuteDuration(text string) (time.Duration, bool) {
 	return 0, false
 }
 
-// muteLabel — срок для подтверждения «в рид-онли на …», винительный падеж
+// muteLabel — срок для подтверждения «не сможет писать в чат …», винительный падеж
 // через pluralRU (как остальные пользовательские строки бота).
 func muteLabel(d time.Duration) string {
 	day := 24 * time.Hour
@@ -480,19 +459,35 @@ func muteLabel(d time.Duration) string {
 	}
 }
 
-// resolveModTarget вычисляет цель команды по приоритету: text_mention (админ
+func isParticipantID(id int64) bool {
+	return id > 0 && id != telegramServiceUserID && id != groupAnonymousBotID && id != channelBotID
+}
+
+// По умолчанию команды работают только с людьми.
+func (b *Bot) resolveModTarget(message telego.Message) (targetID int64, targetMsgID int, ok bool) {
+	return b.resolveTarget(message, false)
+}
+
+// resolveTarget вычисляет цель команды по приоритету: text_mention (админ
 // выбрал юзера автокомплитом) → @username в аргументе (по нашему кэшу) →
 // reply на сообщение цели → reply на приветствие бота о цели.
 // targetMsgID — id реплай-сообщения САМОЙ цели (кейс «reply на сообщение
 // цели»), нужен как страховка на удаление, если revoke его не стёр. Для
 // остальных путей резолва конкретного сообщения нет — 0 (не путать с
 // приветствием бота, его чистит cleanupTargetTraces по таблице greetings).
-func (b *Bot) resolveModTarget(message telego.Message) (targetID int64, targetMsgID int, ok bool) {
-	// 1. text_mention — id прямо в entity. Та же гигиена, что у /spam:
-	// боты и сервисные отправители целью наказания не бывают.
+func (b *Bot) resolveTarget(message telego.Message, allowBots bool) (targetID int64, targetMsgID int, ok bool) {
+	accept := func(user telego.User) bool {
+		if !user.IsBot {
+			return isParticipantID(user.ID)
+		}
+		return allowBots && b.rememberChatBot(user)
+	}
+	// 1. Явная цель не должна подменяться автором сообщения из реплая.
 	for _, e := range message.Entities {
-		if e.Type == telego.EntityTypeTextMention && e.User != nil &&
-			!e.User.IsBot && e.User.ID > 0 && e.User.ID != telegramServiceUserID {
+		if e.Type == telego.EntityTypeTextMention {
+			if e.User == nil || !accept(*e.User) {
+				return 0, 0, false
+			}
 			return e.User.ID, 0, true
 		}
 	}
@@ -512,7 +507,7 @@ func (b *Bot) resolveModTarget(message telego.Message) (targetID int64, targetMs
 			return 0, 0, false
 		}
 		user := member.MemberUser()
-		if user.ID != id || user.IsBot || !strings.EqualFold(user.Username, uname) {
+		if user.ID != id || !strings.EqualFold(user.Username, uname) || !accept(user) {
 			return 0, 0, false
 		}
 		return id, 0, true
@@ -522,6 +517,22 @@ func (b *Bot) resolveModTarget(message telego.Message) (targetID int64, targetMs
 	// reply_to_message на корень топика — иначе голая команда в топике молча
 	// нацелилась бы на создателя топика.
 	if r := message.ReplyToMessage; r != nil && r.ForumTopicCreated == nil {
+		if r.IsAutomaticForward || r.SenderChat != nil || r.LeftChatMember != nil {
+			return 0, 0, false
+		}
+		// В сообщении о добавлении бота From — пригласивший, а не цель.
+		if added := r.NewChatMembers; len(added) > 0 {
+			if len(added) != 1 {
+				return 0, 0, false
+			}
+			if !added[0].IsBot && (r.From == nil || r.From.ID != added[0].ID) {
+				return 0, 0, false
+			}
+			if !accept(added[0]) {
+				return 0, 0, false
+			}
+			return added[0].ID, 0, true
+		}
 		if b.me != nil && r.From != nil && r.From.ID == b.me.ID {
 			// Реплай на наше приветствие — цель по таблице greetings.
 			id, ok, err := b.db.GreetingUserByMsg(b.runCtx, message.Chat.ID, r.MessageID)
@@ -533,13 +544,7 @@ func (b *Bot) resolveModTarget(message telego.Message) (targetID int64, targetMs
 				return id, 0, true
 			}
 		}
-		// Та же гигиена цели, что у /spam (resolveReportTarget): автофорварды
-		// привязанного канала (From там сервисный «Telegram», IsBot=false!),
-		// боты и каналы целью наказания быть не могут — иначе ban/kick упал
-		// бы об API, а админ получил ложное «проверь мои права» вместо
-		// честного «не понял цель».
-		if !r.IsAutomaticForward && r.From != nil && !r.From.IsBot &&
-			r.From.ID > 0 && r.From.ID != telegramServiceUserID {
+		if r.From != nil && accept(*r.From) {
 			return r.From.ID, r.MessageID, true
 		}
 	}

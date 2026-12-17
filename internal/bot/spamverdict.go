@@ -329,7 +329,7 @@ func (b *Bot) finishSpamVoteMessage(ctx context.Context, v storage.SpamVerdict) 
 		return
 	}
 	if v.Outcome == storage.SpamBanDenied {
-		text := "Вердикт принят. Забанить пользователя не удалось. Проверьте права бота."
+		text := "Вердикт принят. Забанить пользователя не удалось. Проверь права бота."
 		_, err := b.api.EditMessageText(ctx, &telego.EditMessageTextParams{
 			ChatID: tu.ID(v.ChatID), MessageID: v.BotMsgID, Text: text,
 			ReplyMarkup: &telego.InlineKeyboardMarkup{InlineKeyboard: [][]telego.InlineKeyboardButton{}},
