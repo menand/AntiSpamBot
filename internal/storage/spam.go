@@ -16,10 +16,11 @@ type SpamVote struct {
 	BotMsgID int
 	// TargetMsgID — подозрительное сообщение; 0 = ПРОФИЛЬНАЯ плашка
 	// (голосование о бане по профилю, целевого сообщения не существует).
-	TargetMsgID int
-	Fingerprint string
-	extraIDs    string
-	AuthorID    int64
+	TargetMsgID   int
+	Fingerprint   string
+	SamplePreview string
+	extraIDs      string
+	AuthorID      int64
 	// InitiatorID — кто запустил голосование командой /spam; 0 = плашка ИИ.
 	// Инициатор (как и автор) не голосует в своём репорте.
 	InitiatorID int64
@@ -27,11 +28,11 @@ type SpamVote struct {
 	CreatedAt   time.Time
 }
 
-const spamVoteColumns = `chat_id, bot_msg_id, target_msg_id, author_id, initiator_id, prob, created_at, fingerprint, extra_ids`
+const spamVoteColumns = `chat_id, bot_msg_id, target_msg_id, author_id, initiator_id, prob, created_at, fingerprint, extra_ids, sample_preview`
 
 const insertVote = `
 		INSERT INTO spam_votes (` + spamVoteColumns + `)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?, coalesce(nullif(?, ''), '[]')
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, coalesce(nullif(?, ''), '[]'), ?
 		WHERE NOT EXISTS (
 			SELECT 1 FROM spam_votes WHERE chat_id = ? AND author_id = ?
 		) AND NOT EXISTS (
@@ -41,7 +42,7 @@ const insertVote = `
 
 func (v SpamVote) insertArgs() []any {
 	return []any{v.ChatID, v.BotMsgID, v.TargetMsgID, v.AuthorID, v.InitiatorID,
-		v.Prob, v.CreatedAt.Unix(), v.Fingerprint, v.extraIDs, v.ChatID, v.AuthorID, v.ChatID, v.AuthorID}
+		v.Prob, v.CreatedAt.Unix(), v.Fingerprint, v.extraIDs, v.SamplePreview, v.ChatID, v.AuthorID, v.ChatID, v.AuthorID}
 }
 
 // PutSpamVoteOnce создаёт голосование ТОЛЬКО если у автора ещё нет живой
@@ -71,9 +72,9 @@ func (d *DB) PutSpamVoteOnce(ctx context.Context, v SpamVote) (bool, error) {
 func (d *DB) PutSpamVote(ctx context.Context, v SpamVote) error {
 	_, err := d.sql.ExecContext(ctx, `
 		INSERT INTO spam_votes (`+spamVoteColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]')
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?)
 		ON CONFLICT(chat_id, bot_msg_id) DO NOTHING
-	`, v.ChatID, v.BotMsgID, v.TargetMsgID, v.AuthorID, v.InitiatorID, v.Prob, v.CreatedAt.Unix(), v.Fingerprint)
+	`, v.ChatID, v.BotMsgID, v.TargetMsgID, v.AuthorID, v.InitiatorID, v.Prob, v.CreatedAt.Unix(), v.Fingerprint, v.SamplePreview)
 	if err != nil {
 		return fmt.Errorf("put spam vote: %w", err)
 	}
@@ -84,7 +85,7 @@ func scanSpamVote(scanner interface{ Scan(dest ...any) error }) (SpamVote, error
 	var v SpamVote
 	var at int64
 	if err := scanner.Scan(&v.ChatID, &v.BotMsgID, &v.TargetMsgID, &v.AuthorID,
-		&v.InitiatorID, &v.Prob, &at, &v.Fingerprint, &v.extraIDs); err != nil {
+		&v.InitiatorID, &v.Prob, &at, &v.Fingerprint, &v.extraIDs, &v.SamplePreview); err != nil {
 		return v, err
 	}
 	v.CreatedAt = time.Unix(at, 0)
@@ -830,6 +831,9 @@ func (d *DB) DeleteChatSpamVotes(ctx context.Context, chatID int64) error {
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM spam_votes WHERE chat_id = ?`, chatID); err != nil {
 		return fmt.Errorf("delete chat spam votes: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pending_spam_samples WHERE chat_id = ?`, chatID); err != nil {
+		return fmt.Errorf("delete pending spam samples: %w", err)
 	}
 	return tx.Commit()
 }

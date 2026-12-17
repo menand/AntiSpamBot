@@ -76,14 +76,15 @@ type Bot struct {
 	greetInput map[int64]greetInputState
 
 	// Порядок ИИ-провайдеров задаёт cfg.AIProviderOrder.
-	cloudflare llmClassifier
-	zai        llmClassifier
-	vercel     llmClassifier
-	openrouter llmClassifier
-	groqc      llmClassifier
-	gemic      llmClassifier
-	gigac      llmClassifier
-	spamMu     sync.Mutex
+	cloudflare     llmClassifier
+	zai            llmClassifier
+	vercel         llmClassifier
+	openrouter     llmClassifier
+	groqc          llmClassifier
+	gemic          llmClassifier
+	gigac          llmClassifier
+	spamMu         sync.Mutex
+	spamSampleWake chan struct{}
 	// Наличие ключа означает активную проверку профиля или сообщения.
 	// В срезе только ожидающие сообщения в порядке поступления.
 	spamInflight map[chatUser][]*queuedSpamMessage
@@ -170,6 +171,7 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*Bot, error) {
 		groqc:          groq.New(cfg.GroqAPIKey, cfg.GroqModel),
 		gemic:          gemini.New(cfg.GeminiAPIKey, cfg.GeminiModel),
 		gigac:          gigachat.New(cfg.GigaChatAuthKey, cfg.GigaChatScope, cfg.GigaChatModel, groq.SystemPrompt),
+		spamSampleWake: make(chan struct{}, 1),
 		spamInflight:   make(map[chatUser][]*queuedSpamMessage),
 		editChecked:    make(map[chatUser]time.Time),
 		profileChecked: make(map[int64]time.Time),
@@ -267,6 +269,7 @@ func (b *Bot) Run(parent context.Context) error {
 		b.goSafe("captchaRestoreLoop", func() { b.captchaRestoreLoop(ctx) })
 		b.goSafe("admissionRetryLoop", func() { b.admissionRetryLoop(ctx) })
 		b.reconcileSpamVotes(ctx)
+		b.goSafe("spamSampleLoop", func() { b.spamSampleLoop(ctx) })
 		b.goSafe("spamVerdictRetryLoop", func() { b.spamVerdictRetryLoop(ctx) })
 		// Карантин-реконсиляция — здесь же, в стартовой горутине: крэш между
 		// выключением тоггла и отпуском юзеров не должен пережить рестарт
@@ -414,11 +417,12 @@ func (b *Bot) Run(parent context.Context) error {
 	bh.HandleCallbackQuery(b.handleReplySpamCallback, th.AnyCallbackQueryWithMessage(), th.CallbackDataPrefix("rpspamc:")) // rpspamc:<userID> (confirm)
 	bh.HandleCallbackQuery(b.handleReplySpamCallback, th.AnyCallbackQueryWithMessage(), th.CallbackDataPrefix("rpspamx:")) // rpspamx:<userID> (cancel)
 	// Общий обработчик проверяет личный диалог до разбора menu: и estats:.
-	bh.HandleCallbackQuery(b.handleMenuCallback, th.AnyCallbackQueryWithMessage(), th.CallbackDataPrefix("menu:"))     // menu:main|help|add|chats|logs|aicheck|spamnotify|modnotify|capnotify|dreport|vernotify|stats|settings|welcome|wset|wtxt|daily|sil|spam|eph|qr|max|tmo|hour|swl|svm|qper|cmode|leave|leavec:<chatID>:<val> (gr|rpl|grtxt — legacy-алиасы: ре-рендер настроек / контекстный ввод)
-	bh.HandleCallbackQuery(b.handleMenuCallback, th.AnyCallbackQueryWithMessage(), th.CallbackDataPrefix("estats:"))   // estats:<chatID>:<list>:<page>
-	bh.HandleCallbackQuery(b.handleSpamVoteCallback, th.AnyCallbackQueryWithMessage(), th.CallbackDataPrefix("sv:"))   // sv:1|0[:botMsgID]
-	bh.HandleCallbackQuery(b.handleModChoiceCallback, th.AnyCallbackQueryWithMessage(), th.CallbackDataPrefix("mc:"))  // mc:<u|f|m|w>:<userID>|x
-	bh.HandleCallbackQuery(b.handleApprovalCallback, th.AnyCallbackQueryWithMessage(), th.CallbackDataPrefix("appr:")) // appr:y|n:<chatID>
+	bh.HandleCallbackQuery(b.handleMenuCallback, th.AnyCallbackQueryWithMessage(), th.CallbackDataPrefix("menu:"))         // menu:main|help|add|chats|logs|aicheck|spamnotify|modnotify|capnotify|dreport|vernotify|stats|settings|welcome|wset|wtxt|daily|sil|spam|eph|qr|max|tmo|hour|swl|svm|qper|cmode|leave|leavec:<chatID>:<val> (gr|rpl|grtxt — legacy-алиасы: ре-рендер настроек / контекстный ввод)
+	bh.HandleCallbackQuery(b.handleMenuCallback, th.AnyCallbackQueryWithMessage(), th.CallbackDataPrefix("estats:"))       // estats:<chatID>:<list>:<page>
+	bh.HandleCallbackQuery(b.handleSpamSampleCallback, th.AnyCallbackQueryWithMessage(), th.CallbackDataPrefix("sample:")) // sample:y|n:<id>
+	bh.HandleCallbackQuery(b.handleSpamVoteCallback, th.AnyCallbackQueryWithMessage(), th.CallbackDataPrefix("sv:"))       // sv:1|0[:botMsgID]
+	bh.HandleCallbackQuery(b.handleModChoiceCallback, th.AnyCallbackQueryWithMessage(), th.CallbackDataPrefix("mc:"))      // mc:<u|f|m|w>:<userID>|x
+	bh.HandleCallbackQuery(b.handleApprovalCallback, th.AnyCallbackQueryWithMessage(), th.CallbackDataPrefix("appr:"))     // appr:y|n:<chatID>
 	bh.HandleMessage(b.handleStatsCommand, th.CommandEqual("stats"))
 	bh.HandleMessage(b.handleChatsCommand, th.CommandEqual("chats"))
 	bh.HandleMessage(b.handleLogsCommand, th.CommandEqual("logs"))

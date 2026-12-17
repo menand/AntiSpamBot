@@ -151,13 +151,14 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 			WithReplyParameters(&telego.ReplyParameters{MessageID: r.MessageID}).
 			WithReplyMarkup(spamVoteKeyboard(0)),
 		storage.SpamVote{
-			ChatID:      chatID,
-			TargetMsgID: r.MessageID,
-			Fingerprint: spamFingerprint(r),
-			AuthorID:    targetID,
-			InitiatorID: message.From.ID,
-			Prob:        100, // легаси-колонка NOT NULL, никогда не отображается
-			CreatedAt:   time.Now(),
+			ChatID:        chatID,
+			TargetMsgID:   r.MessageID,
+			Fingerprint:   spamFingerprint(r),
+			SamplePreview: b.spamSamplePreview(r),
+			AuthorID:      targetID,
+			InitiatorID:   message.From.ID,
+			Prob:          100, // легаси-колонка NOT NULL, никогда не отображается
+			CreatedAt:     time.Now(),
 		})
 	if out != plashkaSent {
 		switch out {
@@ -232,13 +233,14 @@ func (b *Bot) execGoldenSpamReport(message telego.Message, r *telego.Message, ta
 		// ключ уникален НА АВТОРА (репорты разных спамеров не делят PK, как
 		// при общем нуле), повторный репорт на того же ловится WHERE NOT
 		// EXISTS у PutSpamVoteOnce, а с реальными id (> 0) пересечений нет.
-		BotMsgID:    -int(targetID),
-		TargetMsgID: r.MessageID,
-		Fingerprint: spamFingerprint(r),
-		AuthorID:    targetID,
-		InitiatorID: message.From.ID,
-		Prob:        100, // легаси-колонка NOT NULL, никогда не отображается
-		CreatedAt:   time.Now(),
+		BotMsgID:      -int(targetID),
+		TargetMsgID:   r.MessageID,
+		Fingerprint:   spamFingerprint(r),
+		SamplePreview: b.spamSamplePreview(r),
+		AuthorID:      targetID,
+		InitiatorID:   message.From.ID,
+		Prob:          100, // легаси-колонка NOT NULL, никогда не отображается
+		CreatedAt:     time.Now(),
 	}
 	old, inserted, err := b.db.ClaimSpamReport(b.runCtx, &v)
 	if err != nil || !inserted {

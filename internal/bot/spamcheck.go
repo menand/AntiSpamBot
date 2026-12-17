@@ -283,12 +283,13 @@ func (b *Bot) runSpamCheck(gateCtx context.Context, message telego.Message, s st
 			WithReplyParameters(&telego.ReplyParameters{MessageID: message.MessageID}).
 			WithReplyMarkup(spamVoteKeyboard(0)),
 		storage.SpamVote{
-			ChatID:      chatID,
-			TargetMsgID: message.MessageID,
-			Fingerprint: spamFingerprint(&message),
-			AuthorID:    user.ID,
-			Prob:        100, // легаси-колонка NOT NULL, вердикт теперь бинарный — нигде не отображается
-			CreatedAt:   time.Now(),
+			ChatID:        chatID,
+			TargetMsgID:   message.MessageID,
+			Fingerprint:   spamFingerprint(&message),
+			SamplePreview: b.spamSamplePreview(&message),
+			AuthorID:      user.ID,
+			Prob:          100, // легаси-колонка NOT NULL, вердикт теперь бинарный — нигде не отображается
+			CreatedAt:     time.Now(),
 		})
 	if out != plashkaSent {
 		return

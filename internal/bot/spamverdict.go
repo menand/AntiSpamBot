@@ -148,6 +148,13 @@ func (b *Bot) prepareSpamVerdict(ctx context.Context, id, chatID, userID int64) 
 	}
 
 	banned := v.Outcome == storage.SpamBanApplied
+	if banned && v.Fingerprint != "" && !v.FanoutReady {
+		// Решение уже в SQLite. Отправка запроса не задерживает кросс-бан.
+		select {
+		case b.spamSampleWake <- struct{}{}:
+		default:
+		}
+	}
 	if serviceable && !v.FanoutReady {
 		b.finishSpamVoteMessage(ctx, v)
 		if banned {

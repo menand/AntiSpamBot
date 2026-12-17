@@ -78,9 +78,9 @@ func (d *DB) AcceptSpamVerdict(ctx context.Context, chatID int64, botMsgID int,
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO spam_verdicts (id, `+spamVoteColumns+`, is_spam, why, ballots)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, vote.ChatID, vote.BotMsgID, vote.TargetMsgID, vote.AuthorID, vote.InitiatorID,
-		vote.Prob, vote.CreatedAt.Unix(), vote.Fingerprint, vote.extraIDs, spam, why, string(payload)); err != nil {
+		vote.Prob, vote.CreatedAt.Unix(), vote.Fingerprint, vote.extraIDs, vote.SamplePreview, spam, why, string(payload)); err != nil {
 		return 0, fmt.Errorf("save accepted verdict: %w", err)
 	}
 	if spam {
@@ -102,7 +102,7 @@ func scanSpamVerdict(row interface{ Scan(...any) error }) (SpamVerdict, error) {
 	var payload string
 	var created int64
 	err := row.Scan(&v.ID, &v.ChatID, &v.BotMsgID, &v.TargetMsgID, &v.AuthorID,
-		&v.InitiatorID, &v.Prob, &created, &v.Fingerprint, &v.extraIDs, &v.IsSpam, &v.Why, &payload, &v.Outcome, &v.FanoutReady, &v.BanReason, &v.RetryNotBefore)
+		&v.InitiatorID, &v.Prob, &created, &v.Fingerprint, &v.extraIDs, &v.SamplePreview, &v.IsSpam, &v.Why, &payload, &v.Outcome, &v.FanoutReady, &v.BanReason, &v.RetryNotBefore)
 	if err != nil {
 		return v, err
 	}
@@ -137,7 +137,7 @@ func (d *DB) ListSpamVerdicts(ctx context.Context) ([]SpamVerdict, error) {
 }
 
 // RecordSpamOutcome persists local success together with the one ban event
-// and global entry. All three writes roll back if any one fails.
+// and global entry. Only the owner can promote a pending sample.
 func (d *DB) RecordSpamOutcome(ctx context.Context, v SpamVerdict, outcome SpamOutcome, at time.Time, reason string) (bool, error) {
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
@@ -154,8 +154,12 @@ func (d *DB) RecordSpamOutcome(ctx context.Context, v SpamVerdict, outcome SpamO
 		return false, err
 	}
 	if outcome == SpamBanApplied {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO confirmed_spam(fingerprint)
-            SELECT fingerprint FROM spam_verdicts WHERE id=? AND is_spam AND fingerprint <> ''`, v.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO pending_spam_samples
+			(id, fingerprint, chat_id, author_id, preview, created_at)
+			SELECT id, fingerprint, chat_id, author_id, sample_preview, ? FROM spam_verdicts AS v
+			WHERE id = ? AND is_spam AND fingerprint <> ''
+			  AND NOT EXISTS (SELECT 1 FROM confirmed_spam WHERE fingerprint = v.fingerprint)
+			ON CONFLICT(fingerprint) DO NOTHING`, at.Unix(), v.ID); err != nil {
 			return false, err
 		}
 		if err := recordLocalSpamBan(ctx, tx, v, at, reason); err != nil {

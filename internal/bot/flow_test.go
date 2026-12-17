@@ -209,6 +209,7 @@ func newFlowBot(t *testing.T) (*Bot, *storage.DB, *fakeCaller) {
 		spamGateCache:  map[int64]spamGate{},
 		profileChecked: map[int64]time.Time{},
 		editChecked:    map[chatUser]time.Time{},
+		spamSampleWake: make(chan struct{}, 1),
 		spamInflight:   map[chatUser][]*queuedSpamMessage{},
 		leaveInflight:  map[int64]bool{},
 	}

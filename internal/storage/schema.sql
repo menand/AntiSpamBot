@@ -207,12 +207,32 @@ CREATE TABLE IF NOT EXISTS confirmed_spam (
     fingerprint TEXT PRIMARY KEY NOT NULL
 ) WITHOUT ROWID;
 
+-- Отдельно от действующих образцов и от очереди исполнения банов.
+CREATE TABLE IF NOT EXISTS pending_spam_samples (
+    id          INTEGER PRIMARY KEY, -- ID решения о бане, не переиспользуется
+    fingerprint TEXT NOT NULL UNIQUE,
+    chat_id     INTEGER NOT NULL,
+    author_id   INTEGER NOT NULL,
+    preview     TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spam_sample_cards (
+    sample_id  INTEGER NOT NULL REFERENCES pending_spam_samples(id) ON DELETE CASCADE,
+    bot_id     INTEGER NOT NULL,
+    owner_id   INTEGER NOT NULL,
+    message_id INTEGER NOT NULL, -- 0 при неудачной доставке
+    retry_at   INTEGER NOT NULL,
+    PRIMARY KEY (sample_id, bot_id, owner_id)
+);
+
 -- Активные голосования «спам/не спам»: плашка бота под подозрительным
 -- сообщением. Всё состояние в БД — переживает рестарты без таймеров.
 CREATE TABLE IF NOT EXISTS spam_votes (
     chat_id       INTEGER NOT NULL,
     bot_msg_id    INTEGER NOT NULL, -- сообщение-плашка с кнопками
     fingerprint   TEXT NOT NULL DEFAULT '',
+    sample_preview TEXT NOT NULL DEFAULT '',
     extra_ids     TEXT NOT NULL DEFAULT '[]',
     target_msg_id INTEGER NOT NULL, -- подозрительное сообщение
     author_id     INTEGER NOT NULL,
@@ -243,6 +263,7 @@ CREATE TABLE IF NOT EXISTS spam_verdicts (
     chat_id       INTEGER NOT NULL,
     bot_msg_id    INTEGER NOT NULL,
     fingerprint   TEXT NOT NULL DEFAULT '',
+    sample_preview TEXT NOT NULL DEFAULT '',
     extra_ids     TEXT NOT NULL DEFAULT '[]',
     target_msg_id INTEGER NOT NULL,
     author_id     INTEGER NOT NULL,

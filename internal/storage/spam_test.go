@@ -540,8 +540,12 @@ func TestSpamFingerprintRequiresConfirmedBan(t *testing.T) {
 		if ok, err := db.RecordSpamOutcome(ctx, verdict, outcome, time.Now(), "test"); err != nil || !ok {
 			t.Fatalf("save: %v %v", ok, err)
 		}
-		if known, err := db.TrackSpamMessage(ctx, -2, 8, 1, "test"); err != nil || known != (outcome == SpamBanApplied) {
+		if known, err := db.TrackSpamMessage(ctx, -2, 8, 1, "test"); err != nil || known {
 			t.Fatalf("%s: %v %v", outcome, known, err)
+		}
+		samples, err := db.DueSpamSamples(ctx, 42, 9, time.Now())
+		if err != nil || (len(samples) == 1) != (outcome == SpamBanApplied) {
+			t.Fatalf("samples for %s: %v %v", outcome, samples, err)
 		}
 	}
 }

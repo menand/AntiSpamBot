@@ -14,8 +14,9 @@ import (
 func TestConfirmedSpamFollowupsAndAutoban(t *testing.T) {
 	b, db, fc := newFlowBot(t)
 	serviceableChat(t, b, db, testChatID)
+	b.cfg.OwnerIDs = map[int64]struct{}{9: {}}
 	m := telego.Message{Chat: telego.Chat{ID: testChatID, Type: "supergroup"}, From: &telego.User{ID: testUserID}, MessageID: 101, Text: "тестовое предложение"}
-	v := storage.SpamVote{ChatID: testChatID, AuthorID: testUserID, BotMsgID: 102, TargetMsgID: 101, Fingerprint: spamFingerprint(&m), CreatedAt: time.Now()}
+	v := storage.SpamVote{ChatID: testChatID, AuthorID: testUserID, BotMsgID: 102, TargetMsgID: 101, Fingerprint: spamFingerprint(&m), SamplePreview: b.spamSamplePreview(&m), CreatedAt: time.Now()}
 	if err := db.PutSpamVote(b.runCtx, v); err != nil {
 		t.Fatal(err)
 	}
@@ -46,10 +47,17 @@ func TestConfirmedSpamFollowupsAndAutoban(t *testing.T) {
 		t.Fatal("unconfirmed follow-up learned or unrelated message removed")
 	}
 	m.Text = "тестовое предложение"
+	if b.checkKnownSpam(&m) {
+		t.Fatal("vote enabled autoban without owner approval")
+	}
+	card := receiveSampleCard(t, b, fc, "тестовое предложение")
+	if err := b.handleSpamSampleCallback(nil, card); err != nil {
+		t.Fatal(err)
+	}
 	if !b.checkKnownSpam(&m) {
 		t.Fatal("known spam missed with AI disabled")
 	}
-	if banned, err := db.IsSpamBanned(b.runCtx, 777); err != nil || !banned || fc.callCount("sendMessage") != 0 {
+	if banned, err := db.IsSpamBanned(b.runCtx, 777); err != nil || !banned || fc.callCount("sendMessage") != 1 {
 		t.Fatalf("expected instant ban without vote: %v %v %v", banned, err, fc.callList())
 	}
 }
@@ -67,6 +75,14 @@ func TestKnownSpamGoldenReportAndProtection(t *testing.T) {
 	m := *cmd.ReplyToMessage
 	m.Chat = cmd.Chat
 	m.MessageID = 50
+	m.From = &telego.User{ID: 888}
+	if b.checkKnownSpam(&m) {
+		t.Fatal("direct report enabled autoban without owner approval")
+	}
+	card := receiveSampleCard(t, b, fc, "https://example.org")
+	if err := b.handleSpamSampleCallback(nil, card); err != nil {
+		t.Fatal(err)
+	}
 	m.From = cmd.From
 	if b.checkKnownSpam(&m) {
 		t.Fatal("owner targeted")

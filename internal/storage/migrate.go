@@ -251,6 +251,11 @@ func (d *DB) MigrateChat(ctx context.Context, oldID, newID int64) error {
 		return fmt.Errorf("drop old greetings: %w", err)
 	}
 
+	// Карточки отправлены в ЛС, их ID при переезде группы остаются действительными.
+	if _, err := tx.ExecContext(ctx, `UPDATE pending_spam_samples SET chat_id = ? WHERE chat_id = ?`, newID, oldID); err != nil {
+		return fmt.Errorf("migrate pending spam samples: %w", err)
+	}
+
 	// Принятое решение переживает миграцию чата. Старые message ID недействительны.
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE spam_verdicts SET chat_id = ?, bot_msg_id = 0, target_msg_id = 0, extra_ids = '[]' WHERE chat_id = ?`, newID, oldID); err != nil {

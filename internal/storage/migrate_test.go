@@ -660,6 +660,10 @@ func TestSpamFanoutRecoversLegacyOutcomeAndMigratesTargets(t *testing.T) {
 	for _, q := range []string{
 		"DROP TABLE spam_verdict_targets",
 		"DROP TABLE confirmed_spam",
+		"DROP TABLE spam_sample_cards",
+		"DROP TABLE pending_spam_samples",
+		"ALTER TABLE spam_votes DROP COLUMN sample_preview",
+		"ALTER TABLE spam_verdicts DROP COLUMN sample_preview",
 		"ALTER TABLE spam_votes DROP COLUMN fingerprint",
 		"ALTER TABLE spam_votes DROP COLUMN extra_ids",
 		"ALTER TABLE spam_verdicts DROP COLUMN fingerprint",

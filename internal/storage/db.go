@@ -82,6 +82,8 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		{"chats", "approval_status", `ALTER TABLE chats ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved'`},
 		{"owner_settings", "last_stats_period", `ALTER TABLE owner_settings ADD COLUMN last_stats_period TEXT`},
 		{"chats", "bot_added_at", `ALTER TABLE chats ADD COLUMN bot_added_at INTEGER`},
+		{"spam_votes", "sample_preview", `ALTER TABLE spam_votes ADD COLUMN sample_preview TEXT NOT NULL DEFAULT ''`},
+		{"spam_verdicts", "sample_preview", `ALTER TABLE spam_verdicts ADD COLUMN sample_preview TEXT NOT NULL DEFAULT ''`},
 		{"spam_votes", "fingerprint", `ALTER TABLE spam_votes ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''`},
 		{"spam_votes", "extra_ids", `ALTER TABLE spam_votes ADD COLUMN extra_ids TEXT NOT NULL DEFAULT '[]'`},
 		{"spam_verdicts", "fingerprint", `ALTER TABLE spam_verdicts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''`},
