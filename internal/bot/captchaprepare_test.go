@@ -32,7 +32,7 @@ func TestCaptchaPreparationCrashRecovery(t *testing.T) {
 		restricted   bool
 	}{
 		{"before restriction request", "restrictChatMember", false},
-		{"after restriction before sending", "sendMessage", true},
+		{"after restriction before sending", "sendPhoto", true},
 		{"after sending before saving ID", "getChatMember", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,7 +76,7 @@ func TestCaptchaPreparationCrashRecovery(t *testing.T) {
 			if tc.stopAt == "getChatMember" {
 				wantSends = 1
 			}
-			if got := fc.callCount("sendMessage"); got != wantSends {
+			if got := fc.callCount("sendPhoto"); got != wantSends {
 				t.Fatalf("sent %d keyboards before crash, want %d", got, wantSends)
 			}
 			rows := pendingRows(t, b.db)
@@ -115,7 +115,7 @@ func TestCaptchaPreparationCrashRecovery(t *testing.T) {
 				t.Fatal("release did not preserve the chat's default permissions")
 			}
 			if k := statsKinds(t, restarted.db, testChatID, testUserID); k[storage.EventAbort] != 1 ||
-				k[storage.EventKick]+k[storage.EventBan] != 0 || recoveredCalls.callCount("sendMessage") != 0 {
+				k[storage.EventKick]+k[storage.EventBan] != 0 || recoveredCalls.callCount("sendPhoto") != 0 {
 				t.Fatalf("unexpected recovery effect: stats=%v, calls=%v", k, recoveredCalls.callList())
 			}
 		})
@@ -203,7 +203,7 @@ func TestCrashBetweenCaptchaStages(t *testing.T) {
 			}
 			stop := new(int)
 			caller := interruptedCaptchaCaller{fakeCaller: fc, before: func(url string, _ *telegoapi.RequestData) {
-				if strings.HasSuffix(url, "/sendMessage") {
+				if strings.HasSuffix(url, "/sendPhoto") {
 					panic(stop)
 				}
 			}}

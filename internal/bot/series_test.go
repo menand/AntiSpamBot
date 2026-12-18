@@ -22,6 +22,11 @@ func TestCaptchaSeriesThreeStages(t *testing.T) {
 	ctx := context.Background()
 	b, db, fc := newFlowBot(t)
 	serviceableChat(t, b, db, testChatID)
+	// Проверяем JSON клавиатуры на текстовой капче.
+	mode := string(captcha.ModeCircles)
+	if err := db.SetCaptchaMode(ctx, testChatID, &mode); err != nil {
+		t.Fatal(err)
+	}
 	b.cfg.CaptchaStageInterval = 40 * time.Millisecond
 
 	b.runCaptcha(testChatID, telego.User{ID: testUserID, FirstName: "Юзер"}, 0)
@@ -139,13 +144,13 @@ func TestRestoreResumesRemainingSeriesStages(t *testing.T) {
 		t.Fatalf("restored = %d err=%v, want 1/nil", n, err)
 	}
 
-	waitFor(t, func() bool { return fc.callCount("sendMessage") >= 1 })
+	waitFor(t, func() bool { return fc.callCount("sendPhoto") >= 1 })
 	waitFor(t, func() bool {
 		rows := pendingRows(t, db)
 		return len(rows) == 1 && rows[0].Stage == 3
 	})
-	if n := fc.callCount("sendMessage"); n != 1 {
-		t.Fatalf("sendMessage calls = %d, want 1 (только стадия 3)", n)
+	if n := fc.callCount("sendPhoto"); n != 1 {
+		t.Fatalf("sendPhoto calls = %d, want 1 (только стадия 3)", n)
 	}
 
 	waitFor(t, func() bool {
@@ -363,6 +368,11 @@ func TestCaptchaSeriesEphemeralAllStages(t *testing.T) {
 	ctx := context.Background()
 	b, db, fc := newFlowBot(t)
 	serviceableChat(t, b, db, testChatID)
+	// Проверяем JSON клавиатуры на текстовой капче.
+	mode := string(captcha.ModeCircles)
+	if err := db.SetCaptchaMode(ctx, testChatID, &mode); err != nil {
+		t.Fatal(err)
+	}
 	b.cfg.CaptchaStageInterval = 40 * time.Millisecond
 	if err := db.SetEphemeralEnabled(ctx, testChatID, true); err != nil {
 		t.Fatal(err)
@@ -431,7 +441,7 @@ func TestCaptchaEphemeralUserNotParticipantMidSeries(t *testing.T) {
 	if err := db.SetEphemeralEnabled(ctx, testChatID, true); err != nil {
 		t.Fatal(err)
 	}
-	fc.err["sendMessage"] = &telegoapi.Error{ErrorCode: 400,
+	fc.err["sendPhoto"] = &telegoapi.Error{ErrorCode: 400,
 		Description: "Bad Request: USER_NOT_PARTICIPANT"}
 	// Liveness-проба об уходе не знает — классифицировать должен код ошибки.
 	fc.resp["getChatMember"] = `{"status":"member","user":{"id":7,"is_bot":false,"first_name":"Юзер"}}`
@@ -472,10 +482,6 @@ func TestCaptchaImageModeEphemeralAllStages(t *testing.T) {
 	serviceableChat(t, b, db, testChatID)
 	b.cfg.CaptchaStageInterval = 40 * time.Millisecond
 	if err := db.SetEphemeralEnabled(ctx, testChatID, true); err != nil {
-		t.Fatal(err)
-	}
-	mode := string(captcha.ModeImage)
-	if err := db.SetCaptchaMode(ctx, testChatID, &mode); err != nil {
 		t.Fatal(err)
 	}
 	fc.resp["sendPhoto"] = `{"ephemeral_message_id":888,

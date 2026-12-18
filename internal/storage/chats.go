@@ -188,7 +188,7 @@ type ChatSettings struct {
 	DailyStatsEnabled      bool          // по умолчанию false, когда строки нет
 	DailyStatsUTCHour      sql.NullInt64 // NULL = глобальный DAILY_STATS_UTC_HOUR
 	LastDailyStatsDay      sql.NullString
-	CaptchaMode            sql.NullString // NULL = дефолт (circles)
+	CaptchaMode            sql.NullString // NULL = дефолт (image)
 	GreetingText           sql.NullString // NULL = встроенное приветствие по умолчанию
 	GreetingEntities       sql.NullString // JSON entities шаблона; NULL = плоский текст
 	WelcomeMode            sql.NullString // none|greet|reply; NULL = деривация из легаси-флагов

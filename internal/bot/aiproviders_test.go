@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mymmrac/telego"
 
@@ -172,7 +173,7 @@ func TestAmbiguousLLMVerdictNeedsValidFallback(t *testing.T) {
 			b.groqc, b.gemic = primary, fallback
 			b.runSpamCheck(b.runCtx, telego.Message{
 				Chat:      telego.Chat{ID: testChatID, Type: telego.ChatTypeSupergroup},
-				MessageID: 100, From: &telego.User{ID: testUserID}, Text: "Тестовое сообщение",
+				MessageID: 100, Date: 1700000000, From: &telego.User{ID: testUserID}, Text: "Тестовое сообщение",
 			}, storage.ChatSettings{}, 0)
 			wantCalls := 1
 			if fallbackErr != nil {
@@ -180,6 +181,11 @@ func TestAmbiguousLLMVerdictNeedsValidFallback(t *testing.T) {
 			}
 			if primary.callCount() != wantCalls || fallback.callCount() != wantCalls {
 				t.Fatalf("provider attempts primary=%d fallback=%d, want %d each", primary.callCount(), fallback.callCount(), wantCalls)
+			}
+			when := time.Unix(1700000000, 0)
+			stats, err := db.QueryStats(b.runCtx, testChatID, when, when.Add(24*time.Hour))
+			if err != nil || stats.MsgAI != 1 {
+				t.Fatalf("AI messages=%d, want 1 despite retries: %v", stats.MsgAI, err)
 			}
 			pending, err := db.HasPendingVoteForAuthor(b.runCtx, testChatID, testUserID)
 			if err != nil || pending != (answer == "SPAM") {

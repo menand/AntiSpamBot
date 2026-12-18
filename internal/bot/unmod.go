@@ -93,7 +93,7 @@ func (b *Bot) handleUnmodCommand(ctx *th.Context, message telego.Message, action
 	a := unmodActions[action]
 
 	// Форма с целью: действие сразу, без плашки.
-	if targetID, _, found := b.resolveTarget(message, action == "u"); found {
+	if targetID, _, found := b.resolveTarget(message, action != "w"); found {
 		// Тот же гард, что у наказывающих команд: unban/unmute/whitelist —
 		// тоже действия над юзером, и целиться ими в админа/владельца/себя
 		// нельзя (release снял бы админу посторонние ограничения).

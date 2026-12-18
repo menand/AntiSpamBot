@@ -41,7 +41,7 @@ func (b *Bot) handleModCommand(ctx *th.Context, message telego.Message, permanen
 		action, question = "бан", "Не понял, кого забанить."
 	}
 
-	targetID, targetMsgID, ok := b.resolveTarget(message, true)
+	targetID, targetMsgID, ok := b.resolveModTarget(message)
 	if !ok {
 		b.refuseAndDelete(ctx, message, question+modTargetHint)
 		return nil
@@ -341,7 +341,7 @@ const groupCommandsList = "/help — справка по командам\n" +
 	"/spam — пожаловаться на спам в ответ на сообщение или приветствие. Участники с историей сообщений могут открыть голосование. По жалобе админа или владельца бота я сразу баню спамера.\n" +
 	"\nКоманды админов\n" +
 	"Ответь командой на сообщение участника или на моё приветствие для него. Можно также указать @username.\n" +
-	"/info — посмотреть дату входа, активность и нарушения\n" +
+	"/info — посмотреть дату входа, активность и нарушения. Для бота покажу, кто и когда его добавил, если это известно.\n" +
 	"/kick — исключить участника и удалить его сообщения. Участник сможет вернуться.\n" +
 	"/ban — забанить навсегда и удалить сообщения\n" +
 	"/mute 30 | 2h | 3d — запретить писать на 30 минут, 2 часа или 3 дня\n" +
@@ -463,9 +463,9 @@ func isParticipantID(id int64) bool {
 	return id > 0 && id != telegramServiceUserID && id != groupAnonymousBotID && id != channelBotID
 }
 
-// По умолчанию команды работают только с людьми.
+// В ручной модерации сторонний бот — такой же участник, как человек.
 func (b *Bot) resolveModTarget(message telego.Message) (targetID int64, targetMsgID int, ok bool) {
-	return b.resolveTarget(message, false)
+	return b.resolveTarget(message, true)
 }
 
 // resolveTarget вычисляет цель команды по приоритету: text_mention (админ
@@ -476,6 +476,12 @@ func (b *Bot) resolveModTarget(message telego.Message) (targetID int64, targetMs
 // остальных путей резолва конкретного сообщения нет — 0 (не путать с
 // приветствием бота, его чистит cleanupTargetTraces по таблице greetings).
 func (b *Bot) resolveTarget(message telego.Message, allowBots bool) (targetID int64, targetMsgID int, ok bool) {
+	user, msgID, ok := b.resolveTargetUser(message, allowBots)
+	return user.ID, msgID, ok
+}
+
+// Карточке /info нужен и тип аккаунта, даже когда getChatMember недоступен.
+func (b *Bot) resolveTargetUser(message telego.Message, allowBots bool) (telego.User, int, bool) {
 	accept := func(user telego.User) bool {
 		if !user.IsBot {
 			return isParticipantID(user.ID)
@@ -486,9 +492,9 @@ func (b *Bot) resolveTarget(message telego.Message, allowBots bool) (targetID in
 	for _, e := range message.Entities {
 		if e.Type == telego.EntityTypeTextMention {
 			if e.User == nil || !accept(*e.User) {
-				return 0, 0, false
+				return telego.User{}, 0, false
 			}
-			return e.User.ID, 0, true
+			return *e.User, 0, true
 		}
 	}
 	// 2. @username из аргумента команды.
@@ -498,40 +504,43 @@ func (b *Bot) resolveTarget(message telego.Message, allowBots bool) (targetID in
 			b.log.Warn("resolve target by username", "err", err, "username", uname)
 		}
 		if !ok || err != nil {
-			return 0, 0, false
+			return telego.User{}, 0, false
 		}
 		member, err := b.api.GetChatMember(b.runCtx, &telego.GetChatMemberParams{
 			ChatID: tu.ID(message.Chat.ID), UserID: id,
 		})
 		if err != nil || member == nil {
-			return 0, 0, false
+			return telego.User{}, 0, false
 		}
 		user := member.MemberUser()
 		if user.ID != id || !strings.EqualFold(user.Username, uname) || !accept(user) {
-			return 0, 0, false
+			return telego.User{}, 0, false
 		}
-		return id, 0, true
+		return user, 0, true
 	}
 	// 3/4. reply: на сообщение цели или на приветствие бота о цели.
 	// ForumTopicCreated: в форумах сообщение без явного реплая несёт неявный
 	// reply_to_message на корень топика — иначе голая команда в топике молча
 	// нацелилась бы на создателя топика.
 	if r := message.ReplyToMessage; r != nil && r.ForumTopicCreated == nil {
-		if r.IsAutomaticForward || r.SenderChat != nil || r.LeftChatMember != nil {
-			return 0, 0, false
+		if r.IsAutomaticForward || r.LeftChatMember != nil {
+			return telego.User{}, 0, false
+		}
+		if r.SenderChat != nil && (len(r.NewChatMembers) == 0 || r.SenderChat.ID != message.Chat.ID) {
+			return telego.User{}, 0, false
 		}
 		// В сообщении о добавлении бота From — пригласивший, а не цель.
 		if added := r.NewChatMembers; len(added) > 0 {
 			if len(added) != 1 {
-				return 0, 0, false
+				return telego.User{}, 0, false
 			}
 			if !added[0].IsBot && (r.From == nil || r.From.ID != added[0].ID) {
-				return 0, 0, false
+				return telego.User{}, 0, false
 			}
 			if !accept(added[0]) {
-				return 0, 0, false
+				return telego.User{}, 0, false
 			}
-			return added[0].ID, 0, true
+			return added[0], 0, true
 		}
 		if b.me != nil && r.From != nil && r.From.ID == b.me.ID {
 			// Реплай на наше приветствие — цель по таблице greetings.
@@ -541,14 +550,15 @@ func (b *Bot) resolveTarget(message telego.Message, allowBots bool) (targetID in
 					"chat", message.Chat.ID, "msg", r.MessageID)
 			}
 			if ok {
-				return id, 0, true
+				return telego.User{ID: id}, 0, true
 			}
+			return telego.User{}, 0, false
 		}
 		if r.From != nil && accept(*r.From) {
-			return r.From.ID, r.MessageID, true
+			return *r.From, r.MessageID, true
 		}
 	}
-	return 0, 0, false
+	return telego.User{}, 0, false
 }
 
 // firstUsernameArg вытаскивает первый @username из текста команды (без «@»).

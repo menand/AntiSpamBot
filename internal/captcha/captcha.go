@@ -13,7 +13,7 @@ type Token struct {
 type Mode string
 
 const (
-	ModeCircles Mode = "circles" // по умолчанию: 6 цветных кружков
+	ModeCircles Mode = "circles" // 6 цветных кружков
 	ModeEmoji   Mode = "emoji"   // по одному emoji из каждой из 6 категорий
 	ModeImage   Mode = "image"   // варианты-emoji + искажённое фото глифа в роли задания
 )

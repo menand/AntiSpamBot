@@ -31,7 +31,7 @@ func (b *Bot) handleReplyWithBotCommand(ctx *th.Context, message telego.Message)
 	}
 
 	target, ok := replyWithBotTarget(message.ReplyToMessage)
-	if !ok {
+	if !ok || (b.me != nil && target.From.ID == b.me.ID) {
 		b.refuseAndDelete(ctx, message,
 			"Ответь командой на сообщение участника. Я отправлю твой ответ от своего имени.")
 		return nil
@@ -72,7 +72,7 @@ func (b *Bot) handleReplyWithBotCommand(ctx *th.Context, message telego.Message)
 }
 
 // replyWithBotTarget — валидация сообщения, на которое отвечает владелец.
-// Нужно именно сообщение пользователя с реальным контентом: боты, каналы,
+// Нужно сообщение участника или стороннего бота с контентом. Каналы,
 // сервисный «Telegram», автофорварды привязанного канала, неявный корень
 // топика и сервисные события целью не считаются.
 func replyWithBotTarget(m *telego.Message) (*telego.Message, bool) {
@@ -86,7 +86,7 @@ func replyWithBotTarget(m *telego.Message) (*telego.Message, bool) {
 	if m.SenderChat != nil && m.SenderChat.ID != 0 {
 		return nil, false
 	}
-	if m.From.IsBot || m.From.ID <= 0 || m.From.ID == telegramServiceUserID {
+	if !isParticipantID(m.From.ID) {
 		return nil, false
 	}
 	if !messageHasUserContent(m) {

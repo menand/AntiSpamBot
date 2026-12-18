@@ -85,7 +85,7 @@ func (b *Bot) maybeSendDMReports(ctx context.Context, now time.Time, from, until
 }
 
 // reportRuneBudget — потолок длины ЛС-отчёта (лимит Telegram 4096; запас на
-// заголовок и хвост «и ещё N»). Без него владелец с десятками чатов ловил бы
+// заголовок, «и ещё N» и итог). Без него владелец с десятками чатов ловил бы
 // MESSAGE_TOO_LONG, а неотмеченный день ретраил бы ту же ошибку весь день.
 const reportRuneBudget = 3500
 
@@ -104,26 +104,50 @@ func (b *Bot) sendDMReport(ctx context.Context, userID int64, from, until time.T
 	var sb strings.Builder
 	sb.WriteString("📬 <b>Итоги по чатам за вчерашний день</b>\n")
 	budget := reportRuneBudget
-	lines := 0
-	for i, c := range chats {
+	var total storage.Stats
+	lines, hidden := 0, 0
+	for _, c := range chats {
 		s, err := b.db.QueryStats(ctx, c.ChatID, from, until)
 		if err != nil {
 			b.log.Warn("dm report: query stats", "err", err, "chat", c.ChatID)
 			incomplete = true
 			continue
 		}
-		line := reportLine(c, s)
-		if n := len([]rune(line)); n > budget {
-			fmt.Fprintf(&sb, "\n… и ещё %d %s", len(chats)-i,
-				pluralRU(len(chats)-i, "чат", "чата", "чатов"))
-			break
+		// В итог входят и чаты, не поместившиеся в сообщение.
+		total.Joined += s.Joined
+		total.Passed += s.Passed
+		total.Left += s.Left
+		total.Kicked += s.Kicked
+		total.Banned += s.Banned
+		total.SpamBanned += s.SpamBanned
+		total.ModKicked += s.ModKicked
+		total.ModBanned += s.ModBanned
+		total.Aborted += s.Aborted
+		total.Pending += s.Pending
+		total.LegacyPendingEstimate = total.LegacyPendingEstimate || s.LegacyPendingEstimate
+		total.MsgNewcomer += s.MsgNewcomer
+		total.MsgOldtimer += s.MsgOldtimer
+		total.MsgAI += s.MsgAI
+
+		line := "\n" + reportLine(c, s)
+		if n := len([]rune(line)); hidden > 0 || n > budget {
+			hidden++
+			continue
 		} else {
 			budget -= n
 		}
 		lines++
-		sb.WriteString("\n" + line)
+		sb.WriteString(line)
 	}
 	if lines > 0 {
+		if hidden > 0 {
+			fmt.Fprintf(&sb, "\n… и ещё %d %s", hidden, pluralRU(hidden, "чат", "чата", "чатов"))
+		}
+		label := "Итого"
+		if incomplete {
+			label = "Итого по доступным данным"
+		}
+		fmt.Fprintf(&sb, "\n\n<b>%s</b> — %s", label, reportSummary(total, true))
 		text := sb.String()
 		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 		if lastHash != hash {
@@ -194,19 +218,22 @@ func (b *Bot) deliverDMReport(ctx context.Context, userID int64, day string, mes
 // сообщениями, но без событий воронки не называется «без событий».
 func reportLine(c storage.ChatInfo, s storage.Stats) string {
 	c.Title = truncateLabel(titleOrID(c), 60) // рун-безопасно; простыня в названии чата не съест бюджет отчёта
-	link := chatLinkHTML(c)
+	return chatLinkHTML(c) + " — " + reportSummary(s, false)
+}
+
+func reportSummary(s storage.Stats, total bool) string {
 	banned := s.Banned + s.SpamBanned
 	modActs := s.ModKicked + s.ModBanned
-	msgs := s.MsgNewcomer + s.MsgOldtimer
+	msgs := fmt.Sprintf("сообщений: %d (%d в AI)", s.MsgNewcomer+s.MsgOldtimer, s.MsgAI)
 	funnel := s.Joined + s.Passed + s.Kicked + s.Left + banned + modActs + s.Aborted
-	switch {
-	case funnel+msgs == 0:
-		return fmt.Sprintf("%s — без событий", link)
-	case funnel == 0:
-		return fmt.Sprintf("%s — сообщений: %d, других событий нет", link, msgs)
+	if !total && funnel == 0 {
+		if s.MsgNewcomer+s.MsgOldtimer+s.MsgAI == 0 {
+			return "без событий"
+		}
+		return msgs + ", других событий нет"
 	}
-	line := fmt.Sprintf("%s — вступили: %d, прошли проверку: %d, вышли сами: %d, киков: %d, банов: %d",
-		link, s.Joined, s.Passed, s.Left, s.Kicked, banned)
+	line := fmt.Sprintf("вступили: %d, прошли проверку: %d, вышли сами: %d, киков: %d, банов: %d",
+		s.Joined, s.Passed, s.Left, s.Kicked, banned)
 	// Скобка «за спам» — сразу за «банов: N» (к нему и относится), дальше
 	// хвосты воронки и счётчик сообщений.
 	if s.SpamBanned > 0 {
@@ -224,8 +251,7 @@ func reportLine(c storage.ChatInfo, s storage.Stats) string {
 			line += " (оценка по истории)"
 		}
 	}
-	line += fmt.Sprintf(", сообщений: %d", msgs)
-	return line
+	return line + ", " + msgs
 }
 
 // sendDailyDigest постит сводку за московские сутки [from, until) —

@@ -104,7 +104,7 @@ func TestRunCaptchaAborts(t *testing.T) {
 
 	t.Run("отправка упала после ретраев — abort + releaseOnAbort", func(t *testing.T) {
 		b, db, fc := newFlowBot(t)
-		fc.err["sendMessage"] = &telegoapi.Error{ErrorCode: 400, Description: "chat not found"}
+		fc.err["sendPhoto"] = &telegoapi.Error{ErrorCode: 400, Description: "chat not found"}
 
 		b.runCaptcha(testChatID, user, 0)
 
@@ -665,20 +665,21 @@ func TestCaptchaTransitionHoldsKickoffBeforeDeletingOldMessage(t *testing.T) {
 	}
 	defer b.cancelCaptchaSilent(testChatID, testUserID)
 
+	// Stage меняется ещё до отправки фото. Ждём активации той же
+	// карточки и в БД, и в памяти после проверки членства.
 	waitFor(t, func() bool {
 		rows := pendingRows(t, db)
-		return len(rows) == 1 && rows[0].Stage == 2 && fc.callCount("sendMessage") == 1
+		p, ok := b.store.Get(testChatID, testUserID)
+		return ok && p.Stage == 2 && p.MessageID > 0 && len(rows) == 1 &&
+			rows[0].Stage == 2 && rows[0].MessageID == p.MessageID
 	})
-	if _, ok := b.store.Get(testChatID, testUserID); !ok {
-		t.Fatal("next captcha stage must remain active")
-	}
 	k := statsKinds(t, db, testChatID, testUserID)
 	for kind, n := range k {
 		if n != 0 {
 			t.Fatalf("смена стадии не должна писать события (%s): %v", kind, k)
 		}
 	}
-	if n := fc.callCount("sendMessage"); n != 1 {
-		t.Fatalf("sendMessage = %d, want one next stage", n)
+	if n := fc.callCount("sendPhoto"); n != 1 {
+		t.Fatalf("sendPhoto = %d, want one next stage", n)
 	}
 }

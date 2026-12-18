@@ -138,6 +138,15 @@ func (d *DB) IncMessage(ctx context.Context, chatID int64, when time.Time, newco
 	return nil
 }
 
+// RecordAIMessage относит проверку к дню исходного сообщения, как IncMessage.
+func (d *DB) RecordAIMessage(ctx context.Context, chatID int64, messageID int, when time.Time) error {
+	_, err := d.sql.ExecContext(ctx, `
+		INSERT INTO ai_message_checks (chat_id, day, message_id) VALUES (?, ?, ?)
+		ON CONFLICT(chat_id, day, message_id) DO NOTHING
+	`, chatID, DayOf(when), messageID)
+	return err
+}
+
 type FunnelOutcomes struct {
 	Passed, Kicked, Banned, Left, Aborted int
 }
@@ -157,6 +166,7 @@ type Stats struct {
 	LegacyPendingEstimate bool           // часть входов сопоставлена по истории событий
 	MsgNewcomer           int
 	MsgOldtimer           int
+	MsgAI                 int // сколько разных сообщений отправили на ИИ-проверку
 	PeriodFrom            time.Time
 	PeriodUntil           time.Time
 }
@@ -261,10 +271,11 @@ func (d *DB) QueryStats(ctx context.Context, chatID int64, from, until time.Time
 	fromDay := DayOf(from)
 	untilDay := DayOf(until)
 	err = tx.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(newcomer_count), 0), COALESCE(SUM(oldtimer_count), 0)
+		SELECT COALESCE(SUM(newcomer_count), 0), COALESCE(SUM(oldtimer_count), 0),
+		       (SELECT COUNT(*) FROM ai_message_checks WHERE chat_id = ?1 AND day >= ?2 AND day < ?3)
 		FROM message_counts
-		WHERE chat_id = ? AND day >= ? AND day < ?
-	`, chatID, fromDay, untilDay).Scan(&s.MsgNewcomer, &s.MsgOldtimer)
+		WHERE chat_id = ?1 AND day >= ?2 AND day < ?3
+	`, chatID, fromDay, untilDay).Scan(&s.MsgNewcomer, &s.MsgOldtimer, &s.MsgAI)
 	if err != nil {
 		return s, fmt.Errorf("query messages: %w", err)
 	}

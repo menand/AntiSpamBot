@@ -239,8 +239,7 @@ func TestPunishNonAdminTexts(t *testing.T) {
 	})
 }
 
-// TestResolveModTargetHygiene — автофорварды/сервисные отправители/боты целью
-// модкоманд не становятся (как у /spam).
+// Сторонние боты доступны, сервисные отправители и автофорварды — нет.
 func TestResolveModTargetHygiene(t *testing.T) {
 	tests := []struct {
 		name string
@@ -254,9 +253,9 @@ func TestResolveModTargetHygiene(t *testing.T) {
 		{"сервисный 777000 — отказ", &telego.Message{
 			From: &telego.User{ID: telegramServiceUserID, FirstName: "Telegram"},
 		}, false},
-		{"бот — отказ", &telego.Message{
-			From: &telego.User{ID: 555, IsBot: true, FirstName: "Бот"},
-		}, false},
+		{"бот — цель", &telego.Message{
+			From: &telego.User{ID: 555, IsBot: true, FirstName: "Бот"}, MessageID: 42,
+		}, true},
 		{"обычный юзер — цель", &telego.Message{
 			From:      &telego.User{ID: 555, FirstName: "Юзер"},
 			MessageID: 42,

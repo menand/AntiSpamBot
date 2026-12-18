@@ -84,12 +84,31 @@ CREATE TABLE IF NOT EXISTS members (
     PRIMARY KEY (chat_id, user_id)
 );
 
+-- Последнее замеченное добавление стороннего бота. Боты не проходят капчу
+-- и не должны попадать в статистику входов. added_by=0, если автор скрыт.
+CREATE TABLE IF NOT EXISTS bot_additions (
+    chat_id  INTEGER NOT NULL,
+    bot_id   INTEGER NOT NULL,
+    added_at INTEGER NOT NULL,
+    added_by INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, bot_id)
+);
+
 CREATE TABLE IF NOT EXISTS message_counts (
     chat_id        INTEGER NOT NULL,
     day            TEXT    NOT NULL, -- 'YYYY-MM-DD', день по МСК (storage.DayOf)
     newcomer_count INTEGER NOT NULL DEFAULT 0,
     oldtimer_count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (chat_id, day)
+);
+
+-- Один факт на сообщение независимо от повторных запросов и правок.
+-- После переноса в супергруппу старые ID теряют смысл и становятся NULL.
+CREATE TABLE IF NOT EXISTS ai_message_checks (
+    chat_id    INTEGER NOT NULL,
+    day        TEXT NOT NULL,
+    message_id INTEGER,
+    UNIQUE (chat_id, day, message_id)
 );
 
 -- Активность по (chat, user): накопительные счётчики + время первого/последнего

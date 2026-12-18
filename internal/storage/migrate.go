@@ -73,6 +73,16 @@ func (d *DB) MigrateChat(ctx context.Context, oldID, newID int64) error {
 		return fmt.Errorf("drop old members: %w", err)
 	}
 
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO bot_additions (chat_id, bot_id, added_at, added_by)
+		SELECT ?, bot_id, added_at, added_by FROM bot_additions WHERE chat_id = ?`+mergeBotAddition,
+		newID, oldID); err != nil {
+		return fmt.Errorf("migrate bot additions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM bot_additions WHERE chat_id = ?`, oldID); err != nil {
+		return fmt.Errorf("drop old bot additions: %w", err)
+	}
+
 	// trusted_users — PK (chat_id, user_id). При конфликте остаётся строка
 	// нового чата (время добавления информационное, сливать нечего).
 	if _, err := tx.ExecContext(ctx, `
@@ -100,6 +110,12 @@ func (d *DB) MigrateChat(ctx context.Context, oldID, newID int64) error {
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM chat_quarantine WHERE chat_id = ?`, oldID); err != nil {
 		return fmt.Errorf("drop old chat_quarantine: %w", err)
+	}
+
+	// NULL не конфликтует с ID сообщений новой группы и других старых строк.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE ai_message_checks SET chat_id = ?, message_id = NULL WHERE chat_id = ?`, newID, oldID); err != nil {
+		return fmt.Errorf("migrate ai message checks: %w", err)
 	}
 
 	// message_counts — PK (chat_id, day). Счётчики суммируем.

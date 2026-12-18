@@ -54,6 +54,14 @@ func (b *Bot) notifySpamSuspicion(message telego.Message, source string, botMsgI
 	} else {
 		authorInfo = "Автор: " + html.EscapeString(userLabel(*message.From))
 	}
+	// Уведомление о добавлении нельзя переслать как сообщение спамера.
+	if len(message.NewChatMembers) == 1 && message.NewChatMembers[0].IsBot {
+		info := baseInfo + "\nДобавленный бот: " + mentionHTML(message.NewChatMembers[0])
+		for _, ownerID := range targets {
+			b.sendNotificationOne(b.runCtx, ownerID, info, "notify bot spam report", keyboard)
+		}
+		return
+	}
 
 	// Текст сообщения для фоллбека, если пересылка запрещена
 	msgText := message.Text
@@ -75,7 +83,7 @@ func (b *Bot) notifySpamSuspicion(message telego.Message, source string, botMsgI
 		}
 		if authorInfo == "" {
 			ctx, cancel := context.WithTimeout(b.runCtx, 5*time.Second)
-			authorInfo = renderUserInfoCard(b.buildUserInfoCard(ctx, chatID, message.From.ID)) +
+			authorInfo = renderUserInfoCard(b.buildUserInfoCard(ctx, chatID, *message.From)) +
 				b.otherUserChatsInfo(ctx, chatID, message.From.ID)
 			cancel()
 		}

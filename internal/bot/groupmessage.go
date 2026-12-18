@@ -54,7 +54,9 @@ func (b *Bot) handleGroupMessage(ctx *th.Context, message telego.Message) error 
 		hadHuman := false
 		for _, nm := range message.NewChatMembers {
 			if nm.IsBot {
-				b.rememberChatBot(nm)
+				if err := b.recordBotJoinMessage(message.Chat.ID, &message, nm); err != nil {
+					return err
+				}
 				continue
 			}
 			if b.me != nil && nm.ID == b.me.ID {

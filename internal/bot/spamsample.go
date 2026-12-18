@@ -24,7 +24,7 @@ type samplePreview struct {
 }
 
 func (b *Bot) spamSamplePreview(m *telego.Message) string {
-	if len(b.cfg.OwnerIDs) == 0 || m.From == nil || m.From.IsBot {
+	if len(b.cfg.OwnerIDs) == 0 || m.From == nil || (b.me != nil && m.From.ID == b.me.ID) {
 		return ""
 	}
 	text, entities := m.Text, m.Entities

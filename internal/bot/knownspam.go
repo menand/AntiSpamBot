@@ -13,9 +13,6 @@ import (
 
 // Сравниваем исходное сообщение целиком, без цитаты, автора и обрезки для ИИ.
 func spamFingerprint(m *telego.Message) string {
-	if m.From != nil && m.From.IsBot {
-		return ""
-	}
 	text, entities := m.Text, m.Entities
 	if text == "" {
 		text, entities = m.Caption, m.CaptionEntities

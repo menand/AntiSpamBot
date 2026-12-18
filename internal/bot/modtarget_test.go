@@ -54,12 +54,21 @@ func TestModerateOtherBot(t *testing.T) {
 		mention            *telego.User
 		admin              bool
 		wantBan, wantUnban int
+		wantRestrict       int
 	}{
 		{name: "kick reply", command: "/kick", reply: &telego.Message{MessageID: 10, From: &target}, wantBan: 1, wantUnban: 1},
 		{name: "ban mention", command: "/ban", mention: &target, reply: &telego.Message{From: inviter}, wantBan: 1},
 		{name: "ban username", command: "/ban @examplebot", wantBan: 1},
 		{name: "kick added bot, not inviter", command: "/kick", reply: join, wantBan: 1, wantUnban: 1},
 		{name: "unban username", command: "/unban @examplebot", wantUnban: 1},
+		{name: "mute reply", command: "/mute 30", reply: &telego.Message{MessageID: 10, From: &target}, wantRestrict: 1},
+		{name: "mute username", command: "/mute @examplebot 1h", wantRestrict: 1},
+		{name: "mute admin", command: "/mute 30", reply: join, admin: true},
+		{name: "unmute username", command: "/unmute @examplebot", wantRestrict: 1},
+		{name: "fullunban username", command: "/fullunban @examplebot", wantUnban: 1},
+		{name: "spam added bot", command: "/spam", reply: join, wantBan: 1},
+		{name: "spam bot admin", command: "/spam", reply: join, admin: true},
+		{name: "spam ambiguous join", command: "/spam", reply: &telego.Message{From: inviter, NewChatMembers: []telego.User{target, {ID: 123}}}},
 		{name: "bot admin", command: "/ban", reply: &telego.Message{From: &target}, admin: true},
 		{name: "self mention never falls through", command: "/kick", mention: &telego.User{ID: testBotID, IsBot: true}, reply: &telego.Message{From: inviter}},
 		{name: "anonymous", command: "/ban", reply: &telego.Message{From: &telego.User{ID: groupAnonymousBotID, IsBot: true}}},
@@ -85,7 +94,7 @@ func TestModerateOtherBot(t *testing.T) {
 			status := "member"
 			if tc.admin {
 				status = "administrator"
-			} else if strings.HasPrefix(tc.command, "/unban") {
+			} else if strings.Contains(tc.command, "unban") {
 				status = "kicked"
 			}
 			fc.respSeq["getChatMember"] = []string{
@@ -98,11 +107,24 @@ func TestModerateOtherBot(t *testing.T) {
 				handler = b.handleKickCommand
 			case "/unban":
 				handler = b.handleUnbanCommand
+			case "/mute":
+				handler = b.handleMuteCommand
+			case "/unmute":
+				handler = b.handleUnmuteCommand
+			case "/fullunban":
+				handler = b.handleFullunbanCommand
+			case "/spam":
+				// У владельца первый getChatMember проверяет сразу цель.
+				fc.respSeq["getChatMember"] = fc.respSeq["getChatMember"][1:]
+				handler = b.handleSpamCommand
 			}
 			if err := handler(nil, msg); err != nil {
 				t.Fatal(err)
 			}
-			for method, want := range map[string]int{"banChatMember": tc.wantBan, "unbanChatMember": tc.wantUnban, "restrictChatMember": 0} {
+			if strings.HasPrefix(tc.command, "/fullunban") {
+				waitFor(t, func() bool { return fc.callCount("sendMessage") >= 2 })
+			}
+			for method, want := range map[string]int{"banChatMember": tc.wantBan, "unbanChatMember": tc.wantUnban, "restrictChatMember": tc.wantRestrict} {
 				bodies := fc.callBodies(method)
 				if len(bodies) != want || (want == 1 && !strings.Contains(bodies[0], `"user_id":555`)) {
 					t.Fatalf("%s = %v, want %d for bot 555, calls %v", method, bodies, want, fc.callList())

@@ -48,7 +48,7 @@ func TestCaptchaCancellationDuringKickoff(t *testing.T) {
 	if !cancelled || b.store.IsCaptchaActive(testChatID, testUserID) {
 		t.Fatal("manual cancellation did not stop the preparing captcha")
 	}
-	if n := fc.callCount("sendMessage"); n != 0 {
+	if n := fc.callCount("sendMessage") + fc.callCount("sendPhoto"); n != 0 {
 		t.Fatalf("cancelled kickoff sent %d captcha messages", n)
 	}
 	if rows := pendingRows(t, db); len(rows) != 0 {

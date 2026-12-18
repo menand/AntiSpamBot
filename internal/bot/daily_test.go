@@ -126,36 +126,36 @@ func TestReportLine(t *testing.T) {
 			"«Бег» — без событий"},
 		{"normal day", storage.ChatInfo{ChatID: -5, Title: "Бег"},
 			storage.Stats{Joined: 5, Passed: 4, Kicked: 1},
-			"«Бег» — вступили: 5, прошли проверку: 4, вышли сами: 0, киков: 1, банов: 0, сообщений: 0"},
+			"«Бег» — вступили: 5, прошли проверку: 4, вышли сами: 0, киков: 1, банов: 0, сообщений: 0 (0 в AI)"},
 		{"bans merge spam", storage.ChatInfo{ChatID: -5, Title: "Бег"},
 			storage.Stats{Banned: 1, SpamBanned: 2},
-			"«Бег» — вступили: 0, прошли проверку: 0, вышли сами: 0, киков: 0, банов: 3 (за спам: 2), сообщений: 0"},
+			"«Бег» — вступили: 0, прошли проверку: 0, вышли сами: 0, киков: 0, банов: 3 (за спам: 2), сообщений: 0 (0 в AI)"},
 		{"title escaped", storage.ChatInfo{ChatID: -5, Title: "A<b>&"}, storage.Stats{Passed: 1},
-			"«A&lt;b&gt;&amp;» — вступили: 0, прошли проверку: 1, вышли сами: 0, киков: 0, банов: 0, сообщений: 0"},
+			"«A&lt;b&gt;&amp;» — вступили: 0, прошли проверку: 1, вышли сами: 0, киков: 0, банов: 0, сообщений: 0 (0 в AI)"},
 		{"public chat linked", storage.ChatInfo{ChatID: -5, Title: "Бег", Username: "run_chat"},
 			storage.Stats{Passed: 1},
-			`<a href="https://t.me/run_chat">«Бег»</a> — вступили: 0, прошли проверку: 1, вышли сами: 0, киков: 0, банов: 0, сообщений: 0`},
+			`<a href="https://t.me/run_chat">«Бег»</a> — вступили: 0, прошли проверку: 1, вышли сами: 0, киков: 0, банов: 0, сообщений: 0 (0 в AI)`},
 		{"left counted", storage.ChatInfo{ChatID: -5, Title: "Бег"},
 			storage.Stats{Joined: 5, Passed: 3, Kicked: 1, Left: 1},
-			"«Бег» — вступили: 5, прошли проверку: 3, вышли сами: 1, киков: 1, банов: 0, сообщений: 0"},
+			"«Бег» — вступили: 5, прошли проверку: 3, вышли сами: 1, киков: 1, банов: 0, сообщений: 0 (0 в AI)"},
 		{"messages only is not empty", storage.ChatInfo{ChatID: -5, Title: "Бег"},
-			storage.Stats{MsgOldtimer: 12},
-			"«Бег» — сообщений: 12, других событий нет"},
+			storage.Stats{MsgOldtimer: 12, MsgAI: 4},
+			"«Бег» — сообщений: 12 (4 в AI), других событий нет"},
 
 		{"pending shown", storage.ChatInfo{ChatID: -5, Title: "Бег"},
 			storage.Stats{Joined: 7, Kicked: 5, Left: 1, Pending: 1},
-			"«Бег» — вступили: 7, прошли проверку: 0, вышли сами: 1, киков: 5, банов: 0, ещё на проверке: 1, сообщений: 0"},
+			"«Бег» — вступили: 7, прошли проверку: 0, вышли сами: 1, киков: 5, банов: 0, ещё на проверке: 1, сообщений: 0 (0 в AI)"},
 		// Сообщения отчёта идут всегда, даже когда событий воронки нет числами.
 		{"messages always appended", storage.ChatInfo{ChatID: -5, Title: "Бег"},
 			storage.Stats{Joined: 2, Passed: 1, Pending: 1, MsgNewcomer: 3, MsgOldtimer: 100},
-			"«Бег» — вступили: 2, прошли проверку: 1, вышли сами: 0, киков: 0, банов: 0, ещё на проверке: 1, сообщений: 103"},
+			"«Бег» — вступили: 2, прошли проверку: 1, вышли сами: 0, киков: 0, банов: 0, ещё на проверке: 1, сообщений: 103 (0 в AI)"},
 		// Модерация старожилов не затрагивает ожидания новичков.
 		{"moderation outside the funnel", storage.ChatInfo{ChatID: -5, Title: "Бег"},
 			storage.Stats{Passed: 1, ModKicked: 3},
-			"«Бег» — вступили: 0, прошли проверку: 1, вышли сами: 0, киков: 0, банов: 0, киков и банов по команде админа: 3, сообщений: 0"},
+			"«Бег» — вступили: 0, прошли проверку: 1, вышли сами: 0, киков: 0, банов: 0, киков и банов по команде админа: 3, сообщений: 0 (0 в AI)"},
 		{"aborted closes funnel", storage.ChatInfo{ChatID: -5, Title: "Бег"},
 			storage.Stats{Joined: 2, Aborted: 1, Pending: 1, MsgOldtimer: 5},
-			"«Бег» — вступили: 2, прошли проверку: 0, вышли сами: 0, киков: 0, банов: 0, не удалось проверить: 1, ещё на проверке: 1, сообщений: 5"},
+			"«Бег» — вступили: 2, прошли проверку: 0, вышли сами: 0, киков: 0, банов: 0, не удалось проверить: 1, ещё на проверке: 1, сообщений: 5 (0 в AI)"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -200,6 +200,9 @@ func TestDigestHasContentCoversAllStatsCounters(t *testing.T) {
 	typ := reflect.TypeOf(storage.Stats{})
 	for i := range typ.NumField() {
 		f := typ.Field(i)
+		if f.Name == "MsgAI" { // Счётчик доступен только в личном отчёте.
+			continue
+		}
 		if f.Type.Kind() != reflect.Int {
 			continue // PeriodFrom/PeriodUntil — не счётчики
 		}
@@ -285,5 +288,39 @@ func TestOwnerDMReportDoesNotDependOnChatRole(t *testing.T) {
 	b.sendDMReport(ctx, owner, from, until, storage.DayOf(now))
 	if fc.callCount("getChatMember") != 0 || fc.callCount("sendMessage") != 1 {
 		t.Fatalf("owner report incorrectly depended on chat roles: %v", fc.callList())
+	}
+}
+
+func TestDMReportTotalIncludesHiddenChats(t *testing.T) {
+	b, db, fc := newFlowBot(t)
+	ctx := b.runCtx
+	const owner = int64(702)
+	b.cfg.OwnerIDs = map[int64]struct{}{owner: {}}
+	now := time.Date(2030, 6, 2, 12, 0, 0, 0, storage.StatsLocation)
+	from, until := statsRange(periodYesterday, now)
+	for i := range 40 {
+		id := int64(-10000 - i)
+		serviceableChat(t, b, db, id)
+		if err := db.RecordEvent(ctx, id, 42, storage.EventBan, from, "captcha"); err != nil {
+			t.Fatal(err)
+		}
+		for _, newcomer := range []bool{false, true} {
+			if err := db.IncMessage(ctx, id, from, newcomer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.RecordAIMessage(ctx, id, 42, from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.sendDMReport(ctx, owner, from, until, storage.DayOf(now))
+	bodies := fc.callBodies("sendMessage")
+	if len(bodies) != 1 {
+		t.Fatalf("sent %d reports, want 1", len(bodies))
+	}
+	text := jsonBody(t, bodies[0])["text"].(string)
+	want := "\n\n<b>Итого</b> — вступили: 0, прошли проверку: 0, вышли сами: 0, киков: 0, банов: 40, сообщений: 80 (40 в AI)"
+	if !strings.HasSuffix(text, want) || !strings.Contains(text, "… и ещё") || !strings.Contains(text, "сообщений: 2 (1 в AI)") || len([]rune(text)) > 4096 {
+		t.Fatalf("wrong report: %s", text)
 	}
 }

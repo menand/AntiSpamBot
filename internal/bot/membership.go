@@ -25,6 +25,32 @@ const groupAnonymousBotID int64 = 1087968824
 // channelBotID — подставной отправитель сообщений от имени канала (Channel_Bot).
 const channelBotID int64 = 136817688
 
+// Сохраняем действие добавившего, а не того, кто позже выдал боту права.
+func (b *Bot) recordBotAddition(chatID int64, bot telego.User, date int64, actor *telego.User) error {
+	if !b.rememberChatBot(bot) || date <= 0 {
+		return nil
+	}
+	var by int64
+	if actor != nil && actor.ID != bot.ID && isParticipantID(actor.ID) {
+		by = actor.ID
+		b.rememberUser(b.runCtx, storage.UserInfo{
+			UserID: by, FirstName: actor.FirstName, LastName: actor.LastName, Username: actor.Username,
+		})
+	}
+	return b.db.RecordBotAddition(b.runCtx, chatID, bot.ID, date, by)
+}
+
+func (b *Bot) recordBotJoinMessage(chatID int64, m *telego.Message, bot telego.User) error {
+	if m.Chat.ID != 0 && m.Chat.ID != chatID {
+		return nil
+	}
+	actor := m.From
+	if m.SenderChat != nil {
+		actor = nil
+	}
+	return b.recordBotAddition(chatID, bot, m.Date, actor)
+}
+
 func (b *Bot) handleChatMember(ctx *th.Context, update telego.Update) error {
 	upd := update.ChatMember
 	if upd == nil {
@@ -55,6 +81,13 @@ func (b *Bot) handleChatMember(ctx *th.Context, update telego.Update) error {
 		return nil
 	}
 	if user.IsBot {
+		if !upd.OldChatMember.MemberIsMember() && upd.NewChatMember.MemberIsMember() {
+			actor := &upd.From
+			if upd.InviteLink != nil || upd.ViaJoinRequest || upd.ViaChatFolderInviteLink {
+				actor = nil
+			}
+			return b.recordBotAddition(upd.Chat.ID, user, upd.Date, actor)
+		}
 		b.rememberChatBot(user)
 		return nil
 	}

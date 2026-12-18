@@ -19,7 +19,7 @@ func (b *Bot) handleTrustCommand(ctx *th.Context, message telego.Message) error 
 	if !ok {
 		return nil
 	}
-	targetID, _, ok := b.resolveModTarget(message)
+	targetID, _, ok := b.resolveTarget(message, false)
 	if !ok {
 		b.refuseAndDelete(ctx, message,
 			"Не понял, с кого снять карантин."+modTargetHint)

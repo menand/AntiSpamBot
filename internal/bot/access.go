@@ -169,7 +169,7 @@ func (b *Bot) effectiveQuarantineDuration(s storage.ChatSettings) time.Duration 
 // (будущие / битые) откатываются к ModeCircles.
 func effectiveCaptchaMode(s storage.ChatSettings) captcha.Mode {
 	if !s.CaptchaMode.Valid {
-		return captcha.ModeCircles
+		return captcha.ModeImage
 	}
 	switch captcha.Mode(s.CaptchaMode.String) {
 	case captcha.ModeEmoji:

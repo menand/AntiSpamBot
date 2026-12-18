@@ -442,7 +442,7 @@ func TestSpamVoteInitiatorExcludedBeforeGolden(t *testing.T) {
 }
 
 // TestResolveReportTarget — только реплай: приветствие/сообщение ок,
-// боты и чужие сообщения бота — нет.
+// сообщения сторонних ботов допустимы, наши служебные сообщения — нет.
 func TestResolveReportTarget(t *testing.T) {
 	ctx := context.Background()
 	b, db, _ := newFlowBot(t)
@@ -457,7 +457,7 @@ func TestResolveReportTarget(t *testing.T) {
 		{"реплай на обычное сообщение", &telego.Message{MessageID: 1, From: &telego.User{ID: 8}}, false, 8, true},
 		{"реплай на приветствие бота", &telego.Message{MessageID: 77, From: &telego.User{ID: 42, IsBot: true}}, true, 8, true},
 		{"реплай на чужую плашку бота", &telego.Message{MessageID: 78, From: &telego.User{ID: 42, IsBot: true}}, false, 0, false},
-		{"бот-цель отклонён", &telego.Message{MessageID: 2, From: &telego.User{ID: 99, IsBot: true}}, false, 0, false},
+		{"сторонний бот", &telego.Message{MessageID: 2, From: &telego.User{ID: 99, IsBot: true}}, false, 99, true},
 		{"сервисный Telegram отклонён", &telego.Message{MessageID: 3, From: &telego.User{ID: 777000}}, false, 0, false},
 		{"канал-цель (отрицательный id) отклонён", &telego.Message{MessageID: 4, From: &telego.User{ID: -100500}}, false, 0, false},
 		{"без From", &telego.Message{MessageID: 6}, false, 0, false},

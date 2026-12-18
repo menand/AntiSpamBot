@@ -135,6 +135,11 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		}
 	}
 
+	if err := preserveCaptchaModes(ctx, raw); err != nil {
+		_ = raw.Close()
+		return nil, fmt.Errorf("preserve existing captcha modes: %w", err)
+	}
+
 	if err := migrateOwnerDMLinkKey(ctx, raw); err != nil {
 		_ = raw.Close()
 		return nil, fmt.Errorf("migrate owner dm links: %w", err)
@@ -180,6 +185,27 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	}
 
 	return &DB{sql: raw}, nil
+}
+
+// До смены дефолта на картинку NULL и отсутствие настроек означали кружки.
+// Только при первом обновлении фиксируем их для уже подключённых чатов.
+func preserveCaptchaModes(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO chat_settings (chat_id, captcha_mode)
+		SELECT chat_id, 'circles' FROM chats
+		WHERE NOT EXISTS (SELECT 1 FROM bot_meta WHERE key = 'image_captcha_default')
+		ON CONFLICT(chat_id) DO UPDATE SET captcha_mode = 'circles'
+		WHERE chat_settings.captcha_mode IS NULL;
+		INSERT OR IGNORE INTO bot_meta (key, value) VALUES ('image_captcha_default', '1');
+	`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // columnExists читает PRAGMA table_info. table интерполируется в SQL —

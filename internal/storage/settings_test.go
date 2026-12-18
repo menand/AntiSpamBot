@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 )
 
@@ -311,5 +312,50 @@ func TestSetSpamSettings(t *testing.T) {
 	s, _ = db.GetChatSettings(ctx, 1)
 	if s.SpamWhitelistMsgs.Valid {
 		t.Fatalf("nil must clear the whitelist override: %+v", s.SpamWhitelistMsgs)
+	}
+}
+
+func TestPreserveCaptchaModesOnUpgrade(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "captcha.db")
+	open := func() *DB {
+		t.Helper()
+		db, err := Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	db := open()
+	// Состояние до смены дефолта. Есть чат без настроек, чат с NULL
+	// и два чата с явно выбранным режимом.
+	if _, err := db.sql.ExecContext(ctx, `
+		DELETE FROM bot_meta WHERE key = 'image_captcha_default';
+		INSERT INTO chats (chat_id, updated_at) VALUES (-1, 0), (-2, 0), (-3, 0), (-4, 0);
+		INSERT INTO chat_settings (chat_id, captcha_mode, max_attempts)
+		VALUES (-2, NULL, 7), (-3, 'emoji', 3), (-4, 'image', 2);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = open()
+	if err := db.RememberChat(ctx, ChatInfo{ChatID: -5}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = open()
+	defer db.Close()
+	for id, mode := range map[int64]string{-1: "circles", -2: "circles", -3: "emoji", -4: "image", -5: ""} {
+		s, err := db.GetChatSettings(ctx, id)
+		if err != nil || s.CaptchaMode.String != mode || s.CaptchaMode.Valid != (mode != "") {
+			t.Fatalf("chat %d: mode=%+v want %q, err=%v", id, s.CaptchaMode, mode, err)
+		}
+		if id == -2 && s.MaxAttempts.Int64 != 7 {
+			t.Fatal("lost other chat settings")
+		}
 	}
 }

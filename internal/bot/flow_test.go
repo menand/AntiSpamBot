@@ -173,6 +173,7 @@ func newFlowBot(t *testing.T) (*Bot, *storage.DB, *fakeCaller) {
 		err:     map[string]*telegoapi.Error{},
 		errSeq:  map[string][]*telegoapi.Error{},
 	}
+	fc.resp["sendPhoto"] = fc.resp["sendMessage"]
 	api, err := telego.NewBot("110201543:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawX", telego.WithAPICaller(fc), telego.WithDiscardLogger())
 	if err != nil {
 		t.Fatalf("new telego bot: %v", err)

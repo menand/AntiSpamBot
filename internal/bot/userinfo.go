@@ -15,7 +15,7 @@ import (
 )
 
 // handleGroupInfoCommand — /info в группе/супергруппе: карточка участника по
-// цели resolveModTarget (text_mention → @username → реплай → реплай на
+// цели resolveTargetUser (text_mention → @username → реплай → реплай на
 // приветствие). Админская команда: modPrologue даёт все ворота и наказывает
 // самозванцев punishNonAdmin. Read-only: guardModTarget НЕ применяем — инфо
 // о себе и об админах разрешена, запрещён только сам бот.
@@ -24,15 +24,25 @@ func (b *Bot) handleGroupInfoCommand(ctx *th.Context, message telego.Message) er
 	if !ok {
 		return nil
 	}
-	targetID, _, ok := b.resolveModTarget(message)
+	target, _, ok := b.resolveTargetUser(message, true)
 	if !ok {
 		b.refuseAndDelete(ctx, message,
 			"Не понял, о ком показать информацию."+modTargetHint)
 		return nil
 	}
-	if b.me != nil && targetID == b.me.ID {
+	if b.me != nil && target.ID == b.me.ID {
 		b.refuseAndDelete(ctx, message, "Себя я знаю наизусть 🙂")
 		return nil
+	}
+	// Ответ на старое уведомление позволяет восстановить пропущенное событие.
+	if r := message.ReplyToMessage; target.IsBot && r != nil && !r.IsAutomaticForward {
+		for _, added := range r.NewChatMembers {
+			if added.ID == target.ID {
+				if err := b.recordBotJoinMessage(chatID, r, added); err != nil {
+					return err
+				}
+			}
+		}
 	}
 
 	// Само сообщение-команду убираем для чистоты чата (best effort) —
@@ -41,9 +51,9 @@ func (b *Bot) handleGroupInfoCommand(ctx *th.Context, message telego.Message) er
 		b.log.Debug("delete /info command", "err", err, "chat", chatID)
 	}
 
-	card := b.buildUserInfoCard(b.runCtx, chatID, targetID)
+	card := b.buildUserInfoCard(b.runCtx, chatID, target)
 	b.sendHTML(chatID, threadOf(message), b.modReceiver(chatID, message), renderUserInfoCard(card))
-	b.log.Info("user info card", "chat", chatID, "target", targetID, "by", message.From.ID)
+	b.log.Info("user info card", "chat", chatID, "target", target.ID, "by", message.From.ID)
 	return nil
 }
 
@@ -59,20 +69,27 @@ type userInfoCard struct {
 
 // buildUserInfoCard собирает все данные одним проходом; каждая секция
 // отказоустойчива независимо — ошибка одной не убивает карточку.
-func (b *Bot) buildUserInfoCard(ctx context.Context, chatID, targetID int64) userInfoCard {
+func (b *Bot) buildUserInfoCard(ctx context.Context, chatID int64, target telego.User) userInfoCard {
 	c := userInfoCard{}
+	targetID := target.ID
 
 	infos, err := b.db.GetUserInfos(b.runCtx, []int64{targetID})
 	if err != nil {
 		b.log.Warn("info card: user infos", "err", err, "target", targetID)
 	}
-	c.header = fmt.Sprintf("👤 %s", mentionOrID(infos, targetID))
+	icon := "👤 "
+	if target.IsBot {
+		icon = "🤖 "
+		c.joined = b.botAdditionLine(ctx, chatID, targetID)
+	} else {
+		c.joined = b.joinedLine(chatID, targetID)
+		c.messages = b.messagesLine(chatID, targetID)
+	}
+	c.header = icon + mentionOrID(infos, targetID)
 	if info, ok := infos[targetID]; ok && info.Username != "" {
 		c.header += " · @" + html.EscapeString(info.Username)
 	}
 
-	c.joined = b.joinedLine(chatID, targetID)
-	c.messages = b.messagesLine(chatID, targetID)
 	c.violations = b.violationParts(chatID, targetID)
 
 	// Флаги доверия.
@@ -111,6 +128,23 @@ func (b *Bot) buildUserInfoCard(ctx context.Context, chatID, targetID int64) use
 		c.live = "👤 Сейчас не в чате"
 	}
 	return c
+}
+
+func (b *Bot) botAdditionLine(ctx context.Context, chatID, botID int64) string {
+	at, by, err := b.db.BotAddition(ctx, chatID, botID)
+	if err != nil {
+		b.log.Warn("info card: bot addition", "err", err, "chat", chatID, "bot", botID)
+		return "🗓 Не удалось проверить, кто и когда добавил бота."
+	}
+	if at.IsZero() {
+		return "🗓 Неизвестно, кто и когда добавил бота. Если сохранилось сообщение о добавлении, ответь на него командой /info."
+	}
+	actor := "неизвестно"
+	if by != 0 {
+		infos, _ := b.db.GetUserInfos(ctx, []int64{by})
+		actor = mentionWithUsername(infos, by)
+	}
+	return "🗓 Последнее добавление: <b>" + dateTimeMSK(at) + " МСК</b>\nКто добавил: " + actor
 }
 
 // otherUserChatsInfo дополняет карточку владельца живыми данными о членстве

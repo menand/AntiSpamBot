@@ -54,31 +54,26 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 		return nil
 	}
 
-	// Роль репортёра определяет, требуется ли голосование.
-	if b.isGoldenVoice(chatID, message.From.ID) {
-		targetID, ok := b.resolveReportTarget(chatID, r)
-		if !ok {
-			b.refuseAndDelete(ctx, message,
-				"Не понял, на кого ты жалуешься. "+spamTargetHint)
-			return nil
-		}
-		// Те же защиты цели, что у модкоманд: админом мгновенный бан не
-		// целится, даже золотым голосом.
-		if !b.guardModTarget(ctx, message, targetID) {
-			return nil
-		}
-		b.execGoldenSpamReport(message, r, targetID)
-		return nil
-	}
-
+	// Сначала проверяем роль репортёра, затем цель. Обе ветки обязаны
+	// выбрать одного и того же участника, в том числе при добавлении бота.
+	golden := b.isGoldenVoice(chatID, message.From.ID)
 	targetID, ok := b.resolveReportTarget(chatID, r)
 	if !ok {
-		b.refuseAndDelete(ctx, message,
-			"Не понял, на кого ты жалуешься. "+spamTargetHint)
+		b.refuseAndDelete(ctx, message, "Не понял, на кого ты жалуешься. "+spamTargetHint)
 		return nil
 	}
-	// Те же защиты цели, что у модкоманд: не сам репортёр, не бот, не админ.
 	if !b.guardModTarget(ctx, message, targetID) {
+		return nil
+	}
+	if len(r.NewChatMembers) == 1 && r.NewChatMembers[0].IsBot {
+		// В уведомлении о добавлении From указывает на пригласившего.
+		// Карточки жалобы должны показывать бота. Не меняем исходный апдейт.
+		report := *r
+		report.From = &r.NewChatMembers[0]
+		r = &report
+	}
+	if golden {
+		b.execGoldenSpamReport(message, r, targetID)
 		return nil
 	}
 
@@ -138,6 +133,7 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 		infos = map[int64]storage.UserInfo{}
 	}
 
+	fingerprint, preview := b.reportSample(r, targetID)
 	msgID, out := b.createSpamPlashka("spam report",
 		tu.Message(tu.ID(chatID), manualVoteText(
 			mentionOrID(infos, message.From.ID),
@@ -150,8 +146,8 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 		storage.SpamVote{
 			ChatID:        chatID,
 			TargetMsgID:   r.MessageID,
-			Fingerprint:   spamFingerprint(r),
-			SamplePreview: b.spamSamplePreview(r),
+			Fingerprint:   fingerprint,
+			SamplePreview: preview,
 			AuthorID:      targetID,
 			InitiatorID:   message.From.ID,
 			Prob:          100, // легаси-колонка NOT NULL, никогда не отображается
@@ -224,6 +220,7 @@ func (b *Bot) execGoldenSpamReport(message telego.Message, r *telego.Message, ta
 		Username:  r.From.Username,
 	})
 
+	fingerprint, preview := b.reportSample(r, targetID)
 	v := storage.SpamVote{
 		ChatID: chatID,
 		// Плашки нет — синтетическая строка-замок. bot_msg_id = -targetID:
@@ -232,8 +229,8 @@ func (b *Bot) execGoldenSpamReport(message telego.Message, r *telego.Message, ta
 		// EXISTS у PutSpamVoteOnce, а с реальными id (> 0) пересечений нет.
 		BotMsgID:      -int(targetID),
 		TargetMsgID:   r.MessageID,
-		Fingerprint:   spamFingerprint(r),
-		SamplePreview: b.spamSamplePreview(r),
+		Fingerprint:   fingerprint,
+		SamplePreview: preview,
 		AuthorID:      targetID,
 		InitiatorID:   message.From.ID,
 		Prob:          100, // легаси-колонка NOT NULL, никогда не отображается
@@ -299,35 +296,23 @@ func (b *Bot) execGoldenSpamReport(message telego.Message, r *telego.Message, ta
 	b.sendHTML(chatID, threadOf(message), b.modReceiver(chatID, message), text)
 }
 
-// resolveReportTarget — цель репорта ТОЛЬКО реплаем: на сообщение цели или
-// на приветствие бота о ней (удобно репортить только что вошедшего). Каналы
-// и сервисные отправители целью быть не могут: их нельзя забанить как
-// участника, а плашка повисла бы мёртвым грузом.
+// Для /spam выбираем цель только по реплаю. Упоминания в команде
+// не должны перенаправить жалобу на другого участника.
 func (b *Bot) resolveReportTarget(chatID int64, r *telego.Message) (int64, bool) {
-	if r.From == nil {
+	if r == nil || r.From == nil {
 		return 0, false
 	}
-	// Сначала приветствие: его автор — наш собственный бот, общий фильтр
-	// ботов ниже иначе закрыл бы этот путь навсегда.
-	if b.me != nil && r.From.ID == b.me.ID {
-		id, ok, err := b.db.GreetingUserByMsg(b.runCtx, chatID, r.MessageID)
-		if err != nil {
-			b.log.Warn("resolve report by greeting", "err", err, "chat", chatID, "msg", r.MessageID)
-		}
-		if ok {
-			return id, true
-		}
-		return 0, false
+	id, _, ok := b.resolveModTarget(telego.Message{Chat: telego.Chat{ID: chatID}, ReplyToMessage: r})
+	return id, ok
+}
+
+// Образцом может стать только сообщение самой цели, включая стороннего
+// бота. Приветствия и уведомления о добавлении в базу не попадают.
+func (b *Bot) reportSample(r *telego.Message, targetID int64) (string, string) {
+	if r.From.ID != targetID || len(r.NewChatMembers) != 0 {
+		return "", ""
 	}
-	// Автофорвард поста привязанного канала: From там канал-бот, а SenderChat
-	// — сам канал; banRevoke по отрицательному id выгнал бы канал из чата.
-	if r.IsAutomaticForward {
-		return 0, false
-	}
-	if r.From.IsBot || r.From.ID <= 0 || r.From.ID == telegramServiceUserID {
-		return 0, false
-	}
-	return r.From.ID, true
+	return spamFingerprint(r), b.spamSamplePreview(r)
 }
 
 // voteRuleLine/voteTallyLine — общие фразы всех спам-плашек (ИИ и ручных):

@@ -258,6 +258,12 @@ func (b *Bot) runSpamCheck(gateCtx context.Context, message telego.Message, s st
 	ctx, cancel := context.WithTimeout(gateCtx, 60*time.Second)
 	defer cancel()
 	spam, provider, err := b.classifySpam(ctx, chatID, user.ID, facts)
+	// Считаем и неудавшиеся запросы, но не отменённые до первого вызова.
+	if provider != "" && message.MessageID > 0 {
+		if saveErr := b.db.RecordAIMessage(b.runCtx, chatID, message.MessageID, time.Unix(message.Date, 0)); saveErr != nil {
+			b.log.Warn("record AI message", "err", saveErr, "chat", chatID)
+		}
+	}
 	if gateCtx.Err() != nil {
 		return
 	}
@@ -360,7 +366,7 @@ func (b *Bot) providersInOrder(order []string) []aiProvider {
 //     от внешних сервисов (GigaChat OAuth, Gemini under load).
 //
 // Ошибка возвращается только когда упали все включённые провайдеры на обоих
-// кругах. chatID/userID — только для логов.
+// кругах. provider — последний вызванный провайдер, пусто до первой попытки.
 func (b *Bot) classifyVerdict(ctx context.Context, system, facts string, chatID, userID int64) (spam bool, provider string, err error) {
 	providers := b.aiProviders()
 	var enabled []aiProvider
@@ -372,7 +378,7 @@ func (b *Bot) classifyVerdict(ctx context.Context, system, facts string, chatID,
 	if len(enabled) == 0 {
 		// Недостижимо при гейте spamAIEnabled у вызывающих; страховка от
 		// будущих прямых вызовов.
-		return false, "none", errors.New("no spam providers enabled")
+		return false, "", errors.New("no spam providers enabled")
 	}
 
 	const fastTimeout = 3 * time.Second  // быстрый круг
@@ -388,10 +394,11 @@ func (b *Bot) classifyVerdict(ctx context.Context, system, facts string, chatID,
 			gateErr := ctx.Err()
 			b.spamGateMu.Unlock()
 			if gateErr != nil {
-				return false, p.name, gateErr
+				return false, provider, gateErr
 			}
 			// Попытка — в замыкании: cancel скоупится на одну итерацию, а не до
 			// выхода из classifyVerdict (defer-in-loop).
+			provider = p.name
 			spam, err = func() (bool, error) {
 				pctx, cancel := context.WithTimeout(ctx, timeout)
 				defer cancel()
@@ -405,5 +412,5 @@ func (b *Bot) classifyVerdict(ctx context.Context, system, facts string, chatID,
 				"chat", chatID, "user", userID)
 		}
 	}
-	return false, enabled[len(enabled)-1].name, err
+	return false, provider, err
 }

@@ -595,3 +595,32 @@ func TestFunnelOutcomesSeparateJoinsFromPeriodEvents(t *testing.T) {
 		})
 	}
 }
+
+func TestAIMessageCounts(t *testing.T) {
+	ctx := t.Context()
+	db := openTest(t)
+	until := time.Date(2026, 12, 17, 21, 0, 0, 0, time.UTC) // полночь МСК
+	from := until.Add(-24 * time.Hour)
+	for _, id := range []int64{-1, -2} {
+		for _, at := range []time.Time{from, from, until.Add(-time.Second), until} {
+			if err := db.RecordAIMessage(ctx, id, 11, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	check := func(id int64, want int) {
+		t.Helper()
+		stats, err := db.QueryStats(ctx, id, from, until)
+		if err != nil || stats.MsgAI != want {
+			t.Fatalf("chat %d: AI messages=%d, want %d, err=%v", id, stats.MsgAI, want, err)
+		}
+	}
+	check(-1, 1)
+	for range 2 {
+		if err := db.MigrateChat(ctx, -1, -2); err != nil {
+			t.Fatal(err)
+		}
+		check(-1, 0)
+		check(-2, 2)
+	}
+}

@@ -113,6 +113,7 @@ func TestReplyWithBotAliasRwb(t *testing.T) {
 	b.cfg.OwnerIDs = map[int64]struct{}{replyWithBotOwnerID: {}}
 
 	msg := replyWithBotMessage("/rwb Привет от бота", replyWithBotTargetMsg())
+	msg.ReplyToMessage.From.IsBot = true
 	if err := b.handleReplyWithBotCommand(nil, msg); err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +387,7 @@ func TestReplyWithBotText(t *testing.T) {
 }
 
 // TestReplyWithBotTarget — целью может быть только содержательное сообщение
-// живого пользователя.
+// участника или стороннего бота.
 func TestReplyWithBotTarget(t *testing.T) {
 	base := func() *telego.Message { return replyWithBotTargetMsg() }
 	tests := []struct {
@@ -399,7 +400,8 @@ func TestReplyWithBotTarget(t *testing.T) {
 			m.Text = ""
 			m.Caption = "подпись"
 		}, true},
-		{"бот", func(m *telego.Message) { m.From = &telego.User{ID: 5, IsBot: true} }, false},
+		{"бот", func(m *telego.Message) { m.From = &telego.User{ID: 5, IsBot: true} }, true},
+		{"анонимный админ", func(m *telego.Message) { m.From = &telego.User{ID: groupAnonymousBotID, IsBot: true} }, false},
 		{"сервисный Telegram", func(m *telego.Message) { m.From = &telego.User{ID: telegramServiceUserID} }, false},
 		{"канал", func(m *telego.Message) {
 			m.SenderChat = &telego.Chat{ID: -100777, Type: "channel"}
