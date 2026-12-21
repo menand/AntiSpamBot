@@ -5,8 +5,44 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mymmrac/telego/telegoapi"
+
 	"github.com/menand/AntiSpamBot/internal/storage"
 )
+
+func TestRestorePendingFloodWaitDoesNotBlockMembershipChecks(t *testing.T) {
+	b, db, fc := newFlowBot(t)
+	b.runCtx = t.Context()
+	serviceableChat(t, b, db, testChatID)
+	const count = 12
+	for i := range count {
+		if err := db.PutPending(b.runCtx, storage.PendingRow{
+			ChatID: testChatID, UserID: testUserID + int64(i), MessageID: 100 + i,
+			Stage: 1, ExpiresAt: time.Now().Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if err := db.SuspendPendingChecks(b.runCtx, testChatID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	fc.resp["getChatMember"] = `{"status":"kicked","user":{"id":7,"is_bot":false,"first_name":"Test"}}`
+	fc.err["deleteMessage"] = &telegoapi.Error{ErrorCode: 429, Parameters: &telegoapi.ResponseParameters{RetryAfter: 30}}
+	// Даже один повтор удаления исчерпал бы весь укороченный бюджет.
+	startup, cancel := context.WithTimeout(b.runCtx, 2*time.Second)
+	defer cancel()
+	n, err := b.restorePending(startup)
+	if err != nil || n != 0 || startup.Err() != nil || len(pendingRows(t, db)) != 0 {
+		t.Fatalf("restore = %d, err=%v, startup=%v, calls=%v", n, err, startup.Err(), fc.callList())
+	}
+	cancel()
+	waitFor(t, func() bool { return fc.callCount("deleteMessage") == count })
+	if fc.callCount("getChatMember") != count || fc.callCount("restrictChatMember") != 0 {
+		t.Fatal(fc.callList())
+	}
+}
 
 // TestRestorePendingExpiredGrace — истёкшая за время простоя капча получает
 // секундный грейс и наказывается как таймаут.
@@ -189,7 +225,7 @@ func TestRestoreServiceabilityAndLiveness(t *testing.T) {
 		if err != nil || n != 0 {
 			t.Fatalf("departed user must not be armed, restored = %d err=%v", n, err)
 		}
-		waitFor(t, func() bool { return fc.callCount("restrictChatMember") >= 1 })
+		waitFor(t, func() bool { return fc.callCount("restrictChatMember") == 1 && fc.callCount("deleteMessage") == 1 })
 		k := statsKinds(t, db, testChatID, testUserID)
 		if k[storage.EventLeft] != 1 || k[storage.EventKick]+k[storage.EventBan] != 0 {
 			t.Fatalf("departed user punished after restore: %v", k)

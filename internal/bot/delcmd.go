@@ -80,14 +80,7 @@ func (b *Bot) logDeleteError(m telego.Message, stage, reason string, err error) 
 	if r := m.ReplyToMessage; r != nil && r.ForumTopicCreated == nil {
 		log = log.With("target", r.MessageID)
 	}
-	var apiErr *telegoapi.Error
-	if errors.As(err, &apiErr) {
-		log = log.With("code", apiErr.ErrorCode, "description", apiErr.Description)
-		if delay, ok := retryAfterDelay(err); ok {
-			log = log.With("retry_after", int(delay.Seconds()))
-		}
-	}
-	log.Warn("del command failed", "reason", reason)
+	telegramErrorLog(log, err).Warn("del command failed", "reason", reason)
 }
 
 func (b *Bot) deleteFailure(m telego.Message, stage, reason string, err error) {

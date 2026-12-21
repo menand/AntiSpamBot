@@ -47,9 +47,7 @@ func (b *Bot) handleGroupInfoCommand(ctx *th.Context, message telego.Message) er
 
 	// Само сообщение-команду убираем для чистоты чата (best effort) —
 	// карточка и так адресована вызвавшему.
-	if err := b.deleteMessage(b.runCtx, chatID, message.MessageID); err != nil {
-		b.log.Debug("delete /info command", "err", err, "chat", chatID)
-	}
+	b.cleanupMessage(b.runCtx, chatID, message.MessageID, "delete /info command")
 
 	card := b.buildUserInfoCard(b.runCtx, chatID, target)
 	b.sendHTML(chatID, threadOf(message), b.modReceiver(chatID, message), renderUserInfoCard(card))
@@ -110,7 +108,7 @@ func (b *Bot) buildUserInfoCard(ctx context.Context, chatID int64, target telego
 		UserID: targetID,
 	})
 	if err != nil {
-		b.log.Debug("info card: get chat member", "err", err, "chat", chatID)
+		telegramErrorLog(b.log, err).Warn("info card: get chat member", "chat", chatID, "user", targetID)
 		return c
 	}
 	switch cm := m.(type) {

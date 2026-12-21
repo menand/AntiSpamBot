@@ -104,9 +104,7 @@ func (b *Bot) finishManualMute(ctx context.Context, m storage.ManualMute, confir
 		card.MessageID, card.EphemeralID = p.MessageID, p.EphemeralID
 	}
 	if card.MessageID != 0 || card.EphemeralID != 0 {
-		if err := b.deleteBotMessage(ctx, chatID, card.MessageID, card.EphemeralID, userID); err != nil {
-			b.log.Debug("delete muted user's captcha", "err", err, "chat", chatID, "user", userID)
-		}
+		b.deleteCheckMessage(ctx, chatID, userID, card.MessageID, card.EphemeralID, "delete muted user's captcha")
 	}
 	return nil
 }

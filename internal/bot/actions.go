@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -402,6 +403,77 @@ func isMissingDeleteTarget(err error) bool {
 	var apiErr *telegoapi.Error
 	return errors.As(err, &apiErr) && apiErr.ErrorCode == 400 &&
 		strings.EqualFold(strings.TrimPrefix(apiErr.Description, "Bad Request: "), "message to delete not found")
+}
+
+// Не пишем сетевые ошибки целиком: URL запроса может содержать токен бота.
+func telegramErrorLog(log *slog.Logger, err error) *slog.Logger {
+	var apiErr *telegoapi.Error
+	var timeout interface{ Timeout() bool }
+	switch {
+	case err == nil:
+		return log
+	case errors.As(err, &apiErr):
+		log = log.With("code", apiErr.ErrorCode, "description", apiErr.Description)
+		if delay, ok := retryAfterDelay(err); ok {
+			log = log.With("retry_after", int(delay.Seconds()))
+		}
+		return log
+	case errors.Is(err, context.DeadlineExceeded):
+		return log.With("err", context.DeadlineExceeded)
+	case errors.Is(err, context.Canceled):
+		return log.With("err", context.Canceled)
+	case errors.As(err, &timeout) && timeout.Timeout():
+		return log.With("err", "timeout")
+	default:
+		// telego возвращает HTTP 5xx без telegoapi.Error.
+		if _, status, ok := strings.Cut(err.Error(), "internal server error: "); ok && len(status) == 3 {
+			return log.With("http_status", status)
+		}
+		return log.With("err", "Telegram request failed without API response")
+	}
+}
+
+func (b *Bot) cleanupMessage(ctx context.Context, chatID int64, msgID int, operation string) {
+	if err := b.deleteMessage(ctx, chatID, msgID); err != nil && !isMissingDeleteTarget(err) {
+		telegramErrorLog(b.log, err).Warn(operation, "chat", chatID, "message_id", msgID)
+	}
+}
+
+// Повторяем до отправки следующей карточки: Telegram может переиспользовать
+// эфемерный ID. Оставляем время на санкцию в общем 10-секундном бюджете.
+func (b *Bot) deleteCheckMessage(ctx context.Context, chatID, userID int64, msgID, ephID int, operation string, attrs ...any) {
+	if msgID == 0 && ephID == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var lastErr error
+	attempts := 0
+	err := retryWithStop(ctx, kickUnbanBackoffs, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		attempts++
+		callCtx, stop := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer stop()
+		err := b.deleteBotMessage(callCtx, chatID, msgID, ephID, userID)
+		if isMissingDeleteTarget(err) {
+			return nil
+		}
+		if err != nil {
+			lastErr = err
+		}
+		return err
+	}, definitiveTelegramRejection)
+	if lastErr == nil {
+		lastErr = err
+	}
+	if lastErr == nil {
+		return
+	}
+	log := telegramErrorLog(b.log, lastErr)
+	log.With("chat", chatID, "user", userID, "message_id", msgID, "ephemeral_message_id", ephID,
+		"attempts", attempts, "resolved", err == nil).Warn(operation, attrs...)
 }
 
 func (b *Bot) deleteMessage(ctx context.Context, chatID int64, messageID int) error {

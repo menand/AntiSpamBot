@@ -109,9 +109,7 @@ func (b *Bot) handleSpamCommand(ctx *th.Context, message telego.Message) error {
 
 	// Дальше ветки успеха/полууспеха: команду убираем сразу для чистоты чата
 	// (best effort), как на успешных модкомандах.
-	if err := b.deleteMessage(b.runCtx, chatID, message.MessageID); err != nil {
-		b.log.Debug("delete /spam command", "err", err, "chat", chatID)
-	}
+	b.cleanupMessage(b.runCtx, chatID, message.MessageID, "delete /spam command")
 
 	// Имена обоих в кэш: текст плашки и уведомления владельцам рендерятся
 	// по id из user_info.
@@ -201,9 +199,7 @@ func (b *Bot) execGoldenSpamReport(message telego.Message, r *telego.Message, ta
 	chatID := message.Chat.ID
 
 	// Команду убираем сразу для чистоты чата (best effort).
-	if err := b.deleteMessage(b.runCtx, chatID, message.MessageID); err != nil {
-		b.log.Debug("delete /spam command", "err", err, "chat", chatID)
-	}
+	b.cleanupMessage(b.runCtx, chatID, message.MessageID, "delete /spam command")
 
 	// Имена обоих в кэш: подтверждение в чате и уведомления владельцам
 	// рендерятся по id из user_info.

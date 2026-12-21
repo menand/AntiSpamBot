@@ -153,7 +153,7 @@ func Load() (*Config, error) {
 	cfToken := strings.TrimSpace(os.Getenv("CLOUDFLARE_API_TOKEN"))
 	if account != "" || cfToken != "" {
 		if _, err := hex.DecodeString(account); err != nil || len(account) != 32 || cfToken == "" {
-			return nil, errors.New("Cloudflare requires CLOUDFLARE_ACCOUNT_ID (32 hex characters) and CLOUDFLARE_API_TOKEN")
+			return nil, errors.New("both CLOUDFLARE_ACCOUNT_ID (32 hex characters) and CLOUDFLARE_API_TOKEN are required for Cloudflare")
 		}
 	}
 	aiOrder, err := parseAIProviderOrder(os.Getenv("AI_PROVIDER_ORDER"))

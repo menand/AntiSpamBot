@@ -28,9 +28,7 @@ func (b *Bot) handleTrustCommand(ctx *th.Context, message telego.Message) error 
 	if !b.guardModTarget(ctx, message, targetID) {
 		return nil
 	}
-	if err := b.deleteMessage(b.runCtx, chatID, message.MessageID); err != nil {
-		b.log.Debug("delete trust command", "err", err, "chat", chatID)
-	}
+	b.cleanupMessage(b.runCtx, chatID, message.MessageID, "delete trust command")
 	recv := b.modReceiver(chatID, message)
 	mention := b.mentionFor(targetID)
 	released, err := b.releaseQuarantineUser(chatID, targetID)

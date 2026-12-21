@@ -51,9 +51,7 @@ func (b *Bot) handleModCommand(ctx *th.Context, message telego.Message, permanen
 	}
 
 	// Само сообщение-команду убираем для чистоты чата (best effort).
-	if err := b.deleteMessage(b.runCtx, chatID, message.MessageID); err != nil {
-		b.log.Debug("delete mod command", "err", err, "chat", chatID)
-	}
+	b.cleanupMessage(b.runCtx, chatID, message.MessageID, "delete mod command")
 
 	// Мутационный хвост — на liveCtx (O1): живой runCtx, пока жив (лестницы
 	// retryTG под 429 выжидают retry_after целиком), а после SIGTERM-дренажа
@@ -109,9 +107,7 @@ func (b *Bot) handleModCommand(ctx *th.Context, message telego.Message, permanen
 	// страховка на случай, если конкретно оно осталось (тот же приём, что и
 	// удаление TargetMsgID в deleteSpamTarget), поэтому ошибку глушим тихо.
 	if targetMsgID != 0 {
-		if err := b.deleteMessage(b.runCtx, chatID, targetMsgID); err != nil {
-			b.log.Debug("delete mod target message (already gone?)", "err", err, "chat", chatID)
-		}
+		b.cleanupMessage(b.runCtx, chatID, targetMsgID, "delete mod target message")
 	}
 
 	mention := b.mentionFor(targetID)
@@ -171,9 +167,7 @@ func (b *Bot) handleMuteCommand(ctx *th.Context, message telego.Message) error {
 		defer unlock()
 		return b.applyManualMute(mctx, chatID, targetID, message.From.ID, until)
 	}()
-	if err := b.deleteMessage(b.runCtx, chatID, message.MessageID); err != nil {
-		b.log.Debug("delete mute command", "err", err, "chat", chatID)
-	}
+	b.cleanupMessage(b.runCtx, chatID, message.MessageID, "delete mute command")
 	if errors.Is(err, errMuteUnconfirmed) {
 		b.log.Warn("mute confirmation pending", "err", err, "chat", chatID, "target", targetID)
 		b.sendPlainCtx(mctx, chatID, threadOf(message), b.modReceiver(chatID, message),
@@ -228,7 +222,7 @@ func (b *Bot) checkModAccess(ctx *th.Context, message telego.Message, deleteOnly
 		if deleteOnly {
 			b.deleteFailure(message, "bot_rights", "Не удалось проверить мои права на удаление. Попробуй позже.", err)
 		} else {
-			b.log.Debug("bot moderation rights", "err", err, "chat", chatID)
+			telegramErrorLog(b.log, err).Warn("bot moderation rights", "chat", chatID)
 		}
 		return 0, false
 	}
@@ -277,9 +271,7 @@ func (b *Bot) commandForUs(text string) bool {
 // команде нечего висеть в чате, как и на успешных ветках.
 func (b *Bot) refuseAndDelete(ctx *th.Context, message telego.Message, text string) {
 	b.replyTo(ctx, message, text)
-	if err := b.deleteMessage(b.runCtx, message.Chat.ID, message.MessageID); err != nil {
-		b.log.Debug("delete refused mod command", "err", err, "chat", message.Chat.ID)
-	}
+	b.cleanupMessage(b.runCtx, message.Chat.ID, message.MessageID, "delete refused mod command")
 }
 
 // punishNonAdmin — не-админ дёрнул админскую команду: минутный мьют + ответ +
@@ -291,7 +283,7 @@ func (b *Bot) punishNonAdmin(ctx *th.Context, message telego.Message) {
 	merr := b.mute(b.runCtx, message.Chat.ID, message.From.ID, time.Minute)
 	muted := merr == nil
 	if !muted {
-		b.log.Debug("punish mute failed", "err", merr, "chat", message.Chat.ID)
+		telegramErrorLog(b.log, merr).Warn("punish mute failed", "chat", message.Chat.ID)
 	}
 	// Сначала ответ (пока якорь-сообщение живо), потом удаление команды.
 	text := "🙅 Это админская команда, не балуйся."
@@ -299,9 +291,7 @@ func (b *Bot) punishNonAdmin(ctx *th.Context, message telego.Message) {
 		text += " Мьют на 1 минуту."
 	}
 	b.replyTo(ctx, message, text)
-	if err := b.deleteMessage(b.runCtx, message.Chat.ID, message.MessageID); err != nil {
-		b.log.Debug("delete punished command", "err", err, "chat", message.Chat.ID)
-	}
+	b.cleanupMessage(b.runCtx, message.Chat.ID, message.MessageID, "delete punished command")
 	b.log.Info("non-admin punished for mod command", "chat", message.Chat.ID,
 		"user", message.From.ID, "muted", muted)
 }
@@ -325,9 +315,7 @@ func (b *Bot) handleGroupHelpCommand(_ *th.Context, message telego.Message) erro
 		recv = message.From.ID
 	}
 	b.sendHTML(chatID, threadOf(message), recv, b.groupHelpText())
-	if err := b.deleteMessage(b.runCtx, chatID, message.MessageID); err != nil {
-		b.log.Debug("delete /help command", "err", err, "chat", chatID)
-	}
+	b.cleanupMessage(b.runCtx, chatID, message.MessageID, "delete /help command")
 	b.log.Info("group help", "chat", chatID, "user", message.From.ID)
 	return nil
 }
@@ -594,17 +582,17 @@ func (b *Bot) cleanupTargetTraces(chatID, targetID int64) {
 	// уже отработанной команды. Серверный release не нужен: кик снимает
 	// рестрикт вместе с членством, забаненному он не мешает.
 	b.dropQuarantineState(chatID, targetID)
-	if msgID, ok, err := b.db.TakeGreetingMsg(ctx, chatID, targetID); err == nil && ok {
-		if err := b.deleteMessage(ctx, chatID, msgID); err != nil {
-			b.log.Debug("delete greeting of moderated user", "err", err, "chat", chatID)
-		}
+	if msgID, ok, err := b.db.TakeGreetingMsg(ctx, chatID, targetID); err != nil {
+		b.log.Warn("take greeting of moderated user", "err", err, "chat", chatID, "user", targetID)
+	} else if ok {
+		b.cleanupMessage(ctx, chatID, msgID, "delete greeting of moderated user")
 	}
 	// botMsgID <= 0 — синтетическая lock-строка репорта (bot_msg_id =
 	// -authorID): инвариант проекта — deleteMessage с не-боевым id не вызывать.
-	if botMsgID, ok, err := b.db.TakeSpamVoteByAuthor(ctx, chatID, targetID); err == nil && ok && botMsgID > 0 {
-		if err := b.deleteMessage(ctx, chatID, botMsgID); err != nil {
-			b.log.Debug("delete vote plashka of moderated user", "err", err, "chat", chatID)
-		}
+	if botMsgID, ok, err := b.db.TakeSpamVoteByAuthor(ctx, chatID, targetID); err != nil {
+		b.log.Warn("take vote of moderated user", "err", err, "chat", chatID, "user", targetID)
+	} else if ok && botMsgID > 0 {
+		b.cleanupMessage(ctx, chatID, botMsgID, "delete vote plashka of moderated user")
 	}
 }
 
@@ -640,7 +628,7 @@ func (b *Bot) replyTo(ctx *th.Context, message telego.Message, text string) {
 		params = params.WithEphemeralMessageParameters(&telego.EphemeralMessageParameters{ReceiverUserID: int(recv)})
 	}
 	if _, err := b.api.SendMessage(ctx, params); err != nil {
-		b.log.Debug("reply send", "err", err, "chat", message.Chat.ID)
+		telegramErrorLog(b.log, err).Warn("reply send", "chat", message.Chat.ID)
 	}
 }
 
@@ -660,7 +648,7 @@ func (b *Bot) sendPlainCtx(ctx context.Context, chatID int64, threadID int, rece
 		params = params.WithEphemeralMessageParameters(&telego.EphemeralMessageParameters{ReceiverUserID: int(receiverID)})
 	}
 	if _, err := b.api.SendMessage(ctx, params); err != nil {
-		b.log.Debug("plain send", "err", err, "chat", chatID)
+		telegramErrorLog(b.log, err).Warn("plain send", "chat", chatID)
 	}
 }
 
@@ -677,7 +665,7 @@ func (b *Bot) sendHTMLCtx(ctx context.Context, chatID int64, threadID int, recei
 		params = params.WithEphemeralMessageParameters(&telego.EphemeralMessageParameters{ReceiverUserID: int(receiverID)})
 	}
 	if _, err := b.api.SendMessage(ctx, params); err != nil {
-		b.log.Debug("html send", "err", err, "chat", chatID)
+		telegramErrorLog(b.log, err).Warn("html send", "chat", chatID)
 	}
 }
 

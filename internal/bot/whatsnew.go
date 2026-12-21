@@ -155,9 +155,7 @@ func (b *Bot) handleWhatsNewCommand(ctx *th.Context, message telego.Message) err
 		recv = message.From.ID
 	}
 	b.sendHTML(chatID, threadOf(message), recv, text)
-	if err := b.deleteMessage(b.runCtx, chatID, message.MessageID); err != nil {
-		b.log.Debug("delete /whatsnew command", "err", err, "chat", chatID)
-	}
+	b.cleanupMessage(b.runCtx, chatID, message.MessageID, "delete /whatsnew command")
 	return nil
 }
 
@@ -229,7 +227,7 @@ func (b *Bot) announceVersion(ctx context.Context) {
 		if _, err := b.api.SendMessage(ctx, tu.Message(tu.ID(id), text).
 			WithParseMode(telego.ModeHTML)); err != nil {
 			// Telegram не даёт боту писать первым — юзер не открывал ЛС.
-			b.log.Debug("announce version: dm", "err", err, "user", id)
+			telegramErrorLog(b.log, err).Warn("announce version: dm", "user", id)
 			continue
 		}
 		sent++

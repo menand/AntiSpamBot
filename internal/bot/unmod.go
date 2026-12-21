@@ -100,9 +100,7 @@ func (b *Bot) handleUnmodCommand(ctx *th.Context, message telego.Message, action
 		if !b.guardModTarget(ctx, message, targetID) {
 			return nil
 		}
-		if err := b.deleteMessage(b.runCtx, chatID, message.MessageID); err != nil {
-			b.log.Debug("delete unmod command", "err", err, "chat", chatID)
-		}
+		b.cleanupMessage(b.runCtx, chatID, message.MessageID, "delete unmod command")
 		var full fullUnbanRequest
 		text, err := b.execUnmod(action, chatID, targetID, &full)
 		if err != nil {
@@ -130,9 +128,7 @@ func (b *Bot) handleUnmodCommand(ctx *th.Context, message telego.Message, action
 	// punishNonAdmin.
 	if uname := firstUsernameArg(message.Text); uname != "" {
 		b.replyTo(ctx, message, "Не знаю @"+uname+" — я запоминаю только тех, кого видел в чатах.")
-		if err := b.deleteMessage(b.runCtx, chatID, message.MessageID); err != nil {
-			b.log.Debug("delete unmod command", "err", err, "chat", chatID)
-		}
+		b.cleanupMessage(b.runCtx, chatID, message.MessageID, "delete unmod command")
 		return nil
 	}
 
@@ -142,9 +138,7 @@ func (b *Bot) handleUnmodCommand(ctx *th.Context, message telego.Message, action
 		b.log.Warn("unmod: recent users", "err", err, "action", action, "chat", chatID)
 		return nil
 	}
-	if err := b.deleteMessage(b.runCtx, chatID, message.MessageID); err != nil {
-		b.log.Debug("delete unmod command", "err", err, "chat", chatID)
-	}
+	b.cleanupMessage(b.runCtx, chatID, message.MessageID, "delete unmod command")
 	if len(recent) == 0 {
 		b.sendPlain(chatID, threadOf(message), b.modReceiver(chatID, message), a.empty)
 		return nil
@@ -450,9 +444,7 @@ func (b *Bot) handleModChoiceCallback(ctx *th.Context, query telego.CallbackQuer
 	}
 	if query.Data == "mc:x" {
 		_ = b.api.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID))
-		if err := b.deleteMessage(b.runCtx, chatID, query.Message.GetMessageID()); err != nil {
-			b.log.Debug("delete unmod list", "err", err, "chat", chatID)
-		}
+		b.cleanupMessage(b.runCtx, chatID, query.Message.GetMessageID(), "delete unmod list")
 		return nil
 	}
 	action, targetID, ok := parseModChoice(query.Data)

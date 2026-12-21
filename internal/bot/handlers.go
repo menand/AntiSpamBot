@@ -43,7 +43,7 @@ func (b *Bot) handlePrivateStart(ctx *th.Context, message telego.Message) error 
 	}
 
 	if _, err := b.sendScreen(ctx, message.Chat.ID, screenPanel, text, true, b.mainMenuKeyboard(userID)); err != nil {
-		b.log.Debug("start menu send", "err", err, "user", userID)
+		telegramErrorLog(b.log, err).Warn("start menu send", "user", userID)
 	}
 	// Владелец мог не получить ЛС-вопрос о pending-чате (закрытая личка на
 	// момент добавления): его /start — единственная дверь, которая
@@ -78,7 +78,7 @@ func (b *Bot) reAskOwnerApprovals(dmChatID int64) {
 			if _, err := b.api.SendMessage(b.runCtx, tu.Message(tu.ID(dmChatID),
 				fmt.Sprintf("🤖 Чат «%s» всё ещё ждёт подтверждения, но мне не удалось отправить запрос в этот диалог.",
 					html.EscapeString(titleOrID(c))))); err != nil {
-				b.log.Debug("re-ask delivery notice", "err", err)
+				telegramErrorLog(b.log, err).Warn("re-ask delivery notice", "chat", c.ChatID, "user", dmChatID)
 			}
 			continue
 		}

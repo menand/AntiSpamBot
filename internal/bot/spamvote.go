@@ -63,13 +63,13 @@ func (b *Bot) createSpamPlashka(what string, params *telego.SendMessageParams, v
 		// Без строки в БД кнопки мертвы, а свипер плашку не увидит (он читает
 		// только БД) — снимаем сразу.
 		b.log.Error("persist "+what+" vote", "err", err, "chat", vote.ChatID)
-		_ = b.deleteMessage(b.runCtx, vote.ChatID, sent.MessageID)
+		b.cleanupMessage(b.runCtx, vote.ChatID, sent.MessageID, "delete untracked spam vote")
 		return sent.MessageID, plashkaPersistFailed
 	}
 	if !inserted {
 		b.log.Info(what+" plashka lost race — vote already pending",
 			"chat", vote.ChatID, "user", vote.AuthorID)
-		_ = b.deleteMessage(b.runCtx, vote.ChatID, sent.MessageID)
+		b.cleanupMessage(b.runCtx, vote.ChatID, sent.MessageID, "delete untracked spam vote")
 		return sent.MessageID, plashkaLostRace
 	}
 	return sent.MessageID, plashkaSent
@@ -125,7 +125,7 @@ func (b *Bot) handleSpamVoteCallback(ctx *th.Context, query telego.CallbackQuery
 			MessageID:   query.Message.GetMessageID(),
 			ReplyMarkup: emptyKeyboard(),
 		}); err != nil && !isNotModified(err) {
-			b.log.Debug("remove spam vote DM buttons", "err", err, "owner", voter)
+			telegramErrorLog(b.log, err).Warn("remove spam vote DM buttons", "owner", voter, "message_id", query.Message.GetMessageID())
 		}
 	}
 

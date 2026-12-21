@@ -256,7 +256,7 @@ func (b *Bot) sendOwnerChatReply(link storage.OwnerDMLink, text string,
 		} else if !ownerReplyContextLost(err) {
 			return ownerReplyFull, err
 		} else {
-			b.log.Debug("owner dm reply: quote not attached", "err", err,
+			telegramErrorLog(b.log, err).Warn("owner dm reply: quote not attached",
 				"chat", link.ChatID, "target", link.SourceMsgID)
 		}
 	}
@@ -267,7 +267,7 @@ func (b *Bot) sendOwnerChatReply(link storage.OwnerDMLink, text string,
 	if !ownerReplyContextLost(err) {
 		return ownerReplyFull, err
 	}
-	b.log.Debug("owner dm reply: reply target lost", "err", err,
+	telegramErrorLog(b.log, err).Warn("owner dm reply: reply target lost",
 		"chat", link.ChatID, "target", link.SourceMsgID)
 	// Исходник мог быть удалён: последняя попытка — без обязательного реплая.
 	sent, bareErr := b.sendOwnerReplyOnce(link, text, nil, true)
