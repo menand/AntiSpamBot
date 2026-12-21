@@ -18,9 +18,12 @@ import (
 
 // Telegram удаляет оригинал при бане. Сохраняем превью той же версии, что и отпечаток.
 type samplePreview struct {
-	Text    string
-	Photo   string
-	Sticker string
+	Original *string
+	Links    []string
+	Kind     string
+	Text     string
+	Photo    string
+	Sticker  string
 }
 
 func (b *Bot) spamSamplePreview(m *telego.Message) string {
@@ -37,11 +40,11 @@ func (b *Bot) spamSamplePreview(m *telego.Message) string {
 			links = append(links, e.URL)
 		}
 	}
-	p := samplePreview{Text: truncateLabel(text, 1100)}
+	p := samplePreview{Original: &text, Links: links, Kind: attachmentKindRU(*m), Text: truncateLabel(text, 1100)}
 	if len(links) > 0 {
 		p.Text += "\nСкрытые ссылки: " + truncateLabel(strings.Join(links, ", "), 400)
 	}
-	if kind := attachmentKindRU(*m); kind != "" {
+	if kind := p.Kind; kind != "" {
 		p.Text = "Вложение: " + kind + "\n" + p.Text
 	}
 	if !m.HasProtectedContent {

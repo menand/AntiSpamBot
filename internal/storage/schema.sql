@@ -221,9 +221,11 @@ CREATE TABLE IF NOT EXISTS greetings (
     PRIMARY KEY (chat_id, user_id)
 );
 
--- Общие отпечатки подтверждённых сообщений без текста и данных автора.
+-- У старых образцов текст и время подтверждения могут быть неизвестны.
 CREATE TABLE IF NOT EXISTS confirmed_spam (
-    fingerprint TEXT PRIMARY KEY NOT NULL
+    fingerprint TEXT PRIMARY KEY NOT NULL,
+    message_json TEXT,
+    approved_at INTEGER
 ) WITHOUT ROWID;
 
 -- Отдельно от действующих образцов и от очереди исполнения банов.
@@ -290,6 +292,7 @@ CREATE TABLE IF NOT EXISTS spam_verdicts (
     prob          INTEGER NOT NULL,
     created_at    INTEGER NOT NULL,
     is_spam       INTEGER NOT NULL,
+    owner_confirmed INTEGER NOT NULL DEFAULT 0,
     why           TEXT NOT NULL,
     ballots       TEXT NOT NULL,
     outcome       TEXT NOT NULL DEFAULT '',

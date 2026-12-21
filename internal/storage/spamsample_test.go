@@ -11,7 +11,7 @@ func sampleBan(t *testing.T, db *DB, user int64, fingerprint string) int64 {
 	t.Helper()
 	ctx := t.Context()
 	v := SpamVote{ChatID: -1, TargetMsgID: 19, AuthorID: user, Fingerprint: fingerprint, SamplePreview: "preview", CreatedAt: time.Now()}
-	id, err := db.BeginDirectSpamDecision(ctx, v, "admin", "test")
+	id, err := db.BeginDirectSpamDecision(ctx, v, "admin", "test", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +67,11 @@ func TestSpamSampleSurvivesRestartAndMigration(t *testing.T) {
 	}
 	if known, err := db.TrackSpamMessage(ctx, -3, 77, 5, "same"); err != nil || !known {
 		t.Fatal("missing approved sample")
+	}
+	var message string
+	var approved int64
+	if err := db.sql.QueryRowContext(ctx, "SELECT message_json, approved_at FROM confirmed_spam WHERE fingerprint = 'same'").Scan(&message, &approved); err != nil || message != "preview" || approved <= 0 {
+		t.Fatalf("approved message: %q %d %v", message, approved, err)
 	}
 	sampleBan(t, db, 12, "same")
 	if rows, err := db.DueSpamSamples(ctx, 42, 11, time.Now()); err != nil || len(rows) != 0 {
@@ -139,5 +144,33 @@ func TestSpamSamplePardonAndTimeout(t *testing.T) {
 	}
 	if known, err := db.TrackSpamMessage(ctx, -2, 99, 1, "two"); err != nil || known {
 		t.Fatal("timeout enabled autoban")
+	}
+}
+
+func TestOwnerConfirmationReplacesPendingOnlyAfterBan(t *testing.T) {
+	ctx := t.Context()
+	db := openTest(t)
+	pending := sampleBan(t, db, 7, "same")
+	v := SpamVote{ChatID: -2, AuthorID: 8, Fingerprint: "same", SamplePreview: "owner sample", CreatedAt: time.Now()}
+	id, err := db.BeginDirectSpamDecision(ctx, v, "owner", "test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if known, err := db.TrackSpamMessage(ctx, -3, 77, 1, "same"); err != nil || known {
+		t.Fatalf("activated before local ban: %t %v", known, err)
+	}
+	verdict, found, err := db.SpamVerdict(ctx, id)
+	if err != nil || !found {
+		t.Fatalf("reload decision: %t %v", found, err)
+	}
+	if saved, err := db.RecordSpamOutcome(ctx, verdict, SpamBanApplied, time.Now(), "test"); err != nil || !saved {
+		t.Fatalf("save outcome: %t %v", saved, err)
+	}
+	if chat, err := db.SpamSampleChat(ctx, pending); err != nil || chat != 0 {
+		t.Fatalf("stale prompt: %d %v", chat, err)
+	}
+	var message string
+	if err := db.sql.QueryRowContext(ctx, "SELECT message_json FROM confirmed_spam WHERE fingerprint = 'same'").Scan(&message); err != nil || message != v.SamplePreview {
+		t.Fatalf("wrong approved sample: %q %v", message, err)
 	}
 }

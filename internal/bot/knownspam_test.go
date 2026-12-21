@@ -34,7 +34,7 @@ func TestConfirmedSpamFollowupsAndAutoban(t *testing.T) {
 	if b.checkKnownSpam(&m) {
 		t.Fatal("other author")
 	}
-	if ok, err := b.acceptSpamVerdict(v, func(int, int) (bool, string, bool) { return true, "test", true }); err != nil || !ok {
+	if ok, err := b.acceptSpamVerdict(v, false, func(int, int) (bool, string, bool) { return true, "test", true }); err != nil || !ok {
 		t.Fatalf("accept: %v %v", ok, err)
 	}
 	deleted := strings.Join(fc.callBodies("deleteMessage"), " ")
@@ -75,13 +75,8 @@ func TestKnownSpamGoldenReportAndProtection(t *testing.T) {
 	m := *cmd.ReplyToMessage
 	m.Chat = cmd.Chat
 	m.MessageID = 50
-	m.From = &telego.User{ID: 888}
-	if b.checkKnownSpam(&m) {
-		t.Fatal("direct report enabled autoban without owner approval")
-	}
-	card := receiveSampleCard(t, b, fc, "https://example.org")
-	if err := b.handleSpamSampleCallback(nil, card); err != nil {
-		t.Fatal(err)
+	if pending, err := db.DueSpamSamples(b.runCtx, testBotID, 9, time.Now()); err != nil || len(pending) != 0 {
+		t.Fatalf("owner report requested approval: %v %v", pending, err)
 	}
 	m.From = cmd.From
 	if b.checkKnownSpam(&m) {

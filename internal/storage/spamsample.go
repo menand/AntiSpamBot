@@ -103,10 +103,10 @@ func (d *DB) DecideSpamSample(ctx context.Context, id, chatID, botID int64, sour
 	if err := rows.Err(); err != nil || !valid {
 		return nil, err
 	}
-	var fingerprint string
+	var fingerprint, preview string
 	err = tx.QueryRowContext(ctx, `DELETE FROM pending_spam_samples AS s
 		WHERE id = ? AND chat_id = ? AND created_at > ? AND NOT `+samplePardoned+`
-		RETURNING fingerprint`, id, chatID, time.Now().Add(-spamSampleTTL).Unix()).Scan(&fingerprint)
+		RETURNING fingerprint, preview`, id, chatID, time.Now().Add(-spamSampleTTL).Unix()).Scan(&fingerprint, &preview)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -114,7 +114,8 @@ func (d *DB) DecideSpamSample(ctx context.Context, id, chatID, botID int64, sour
 		return nil, err
 	}
 	if approve {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO confirmed_spam(fingerprint) VALUES (?) ON CONFLICT DO NOTHING`, fingerprint); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO confirmed_spam(fingerprint, message_json, approved_at)
+			VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, fingerprint, preview, time.Now().Unix()); err != nil {
 			return nil, err
 		}
 	}

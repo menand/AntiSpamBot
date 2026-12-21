@@ -35,7 +35,7 @@ const spamVerdictColumns = "id, " + spamVoteColumns + ", is_spam, why, ballots, 
 
 // AcceptSpamVerdict freezes the vote and its ballots before any Telegram
 // request. The decision function uses the exact ballot set in the transaction.
-func (d *DB) AcceptSpamVerdict(ctx context.Context, chatID int64, botMsgID int,
+func (d *DB) AcceptSpamVerdict(ctx context.Context, chatID int64, botMsgID int, ownerConfirmed bool,
 	decide func(yes, no int) (spam bool, why string, decided bool)) (int64, error) {
 	if botMsgID <= 0 {
 		return 0, nil
@@ -77,10 +77,10 @@ func (d *DB) AcceptSpamVerdict(ctx context.Context, chatID int64, botMsgID int,
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO spam_verdicts (id, `+spamVoteColumns+`, is_spam, why, ballots)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO spam_verdicts (id, `+spamVoteColumns+`, is_spam, why, ballots, owner_confirmed)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, vote.ChatID, vote.BotMsgID, vote.TargetMsgID, vote.AuthorID, vote.InitiatorID,
-		vote.Prob, vote.CreatedAt.Unix(), vote.Fingerprint, vote.extraIDs, vote.SamplePreview, spam, why, string(payload)); err != nil {
+		vote.Prob, vote.CreatedAt.Unix(), vote.Fingerprint, vote.extraIDs, vote.SamplePreview, spam, why, string(payload), ownerConfirmed && spam); err != nil {
 		return 0, fmt.Errorf("save accepted verdict: %w", err)
 	}
 	if spam {
@@ -137,24 +137,37 @@ func (d *DB) ListSpamVerdicts(ctx context.Context) ([]SpamVerdict, error) {
 }
 
 // RecordSpamOutcome persists local success together with the one ban event
-// and global entry. Only the owner can promote a pending sample.
+// and global entry. Owner confirmation survives delayed bans and restarts.
 func (d *DB) RecordSpamOutcome(ctx context.Context, v SpamVerdict, outcome SpamOutcome, at time.Time, reason string) (bool, error) {
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	r, err := tx.ExecContext(ctx, `UPDATE spam_verdicts SET outcome = ? WHERE id = ? AND chat_id = ? AND outcome = ''`,
-		outcome, v.ID, v.ChatID)
+	var ownerConfirmed bool
+	err = tx.QueryRowContext(ctx, `UPDATE spam_verdicts SET outcome = ? WHERE id = ? AND chat_id = ? AND outcome = ''
+		RETURNING owner_confirmed`, outcome, v.ID, v.ChatID).Scan(&ownerConfirmed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	n, err := r.RowsAffected()
-	if err != nil || n == 0 {
-		return false, err
-	}
 	if outcome == SpamBanApplied {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO pending_spam_samples
+		if ownerConfirmed {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO confirmed_spam(fingerprint, message_json, approved_at)
+				SELECT fingerprint, sample_preview, ? FROM spam_verdicts AS s
+				WHERE id = ? AND is_spam AND fingerprint <> '' AND NOT `+samplePardoned+`
+				ON CONFLICT(fingerprint) DO NOTHING`, at.Unix(), v.ID); err != nil {
+				return false, err
+			}
+			// Такой же образец мог уже ждать решения после бана другого автора.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM pending_spam_samples
+				WHERE fingerprint = (SELECT fingerprint FROM spam_verdicts WHERE id = ?)
+				AND fingerprint IN (SELECT fingerprint FROM confirmed_spam)`, v.ID); err != nil {
+				return false, err
+			}
+		} else if _, err := tx.ExecContext(ctx, `INSERT INTO pending_spam_samples
 			(id, fingerprint, chat_id, author_id, preview, created_at)
 			SELECT id, fingerprint, chat_id, author_id, sample_preview, ? FROM spam_verdicts AS v
 			WHERE id = ? AND is_spam AND fingerprint <> ''

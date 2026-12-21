@@ -20,7 +20,7 @@ func TestAcceptedSpamVerdictSurvivesRestart(t *testing.T) {
 			b, fc := replyAnchorBot(t, path)
 			serviceableChat(t, b, b.db, testChatID)
 			vote := createVerdictVote(t, b)
-			id, err := b.db.AcceptSpamVerdict(b.runCtx, vote.ChatID, vote.BotMsgID, func(yes, no int) (bool, string, bool) {
+			id, err := b.db.AcceptSpamVerdict(b.runCtx, vote.ChatID, vote.BotMsgID, false, func(yes, no int) (bool, string, bool) {
 				return true, fmt.Sprintf("tally %d:%d", yes, no), yes == 1 && no == 0
 			})
 			if err != nil || id == 0 {
@@ -29,7 +29,7 @@ func TestAcceptedSpamVerdictSurvivesRestart(t *testing.T) {
 			if accepted, err := b.db.UpsertBallot(b.runCtx, vote.ChatID, vote.BotMsgID, 501, false); err != nil || accepted {
 				t.Fatalf("accepted verdict was changed by a later ballot: %v / %v", accepted, err)
 			}
-			if accepted, err := b.db.AcceptSpamVerdict(b.runCtx, vote.ChatID, vote.BotMsgID, func(int, int) (bool, string, bool) {
+			if accepted, err := b.db.AcceptSpamVerdict(b.runCtx, vote.ChatID, vote.BotMsgID, false, func(int, int) (bool, string, bool) {
 				return false, "later golden vote", true
 			}); err != nil || accepted != 0 {
 				t.Fatalf("accepted verdict was changed by a later admin: %v / %v", accepted, err)
@@ -363,7 +363,7 @@ func acceptTestSpamVerdict(t *testing.T, b *Bot, chatID int64) storage.SpamVerdi
 	if ok, err := b.db.PutSpamVoteOnce(b.runCtx, v); err != nil || !ok {
 		t.Fatalf("create vote: %t / %v", ok, err)
 	}
-	id, err := b.db.AcceptSpamVerdict(b.runCtx, chatID, v.BotMsgID, func(int, int) (bool, string, bool) {
+	id, err := b.db.AcceptSpamVerdict(b.runCtx, chatID, v.BotMsgID, false, func(int, int) (bool, string, bool) {
 		return true, "test", true
 	})
 	if err != nil || id == 0 {

@@ -21,7 +21,7 @@ const rememberSpamDecisionSQL = `INSERT INTO chat_spam_decisions (chat_id, user_
 	VALUES (?, ?, ?, ?) ON CONFLICT(chat_id, user_id) DO UPDATE SET
 	verdict_id = max(verdict_id, excluded.verdict_id), pardon_id = max(pardon_id, excluded.pardon_id)`
 
-func (d *DB) BeginDirectSpamDecision(ctx context.Context, v SpamVote, why, reason string) (int64, error) {
+func (d *DB) BeginDirectSpamDecision(ctx context.Context, v SpamVote, why, reason string, ownerConfirmed bool) (int64, error) {
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -35,9 +35,9 @@ func (d *DB) BeginDirectSpamDecision(ctx context.Context, v SpamVote, why, reaso
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO spam_verdicts
-		(id, chat_id, bot_msg_id, target_msg_id, author_id, initiator_id, prob, created_at, fingerprint, extra_ids, sample_preview, is_spam, why, ballots, ban_reason)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, coalesce(nullif(?, ''), '[]'), ?, 1, ?, '[]', ?)`, id, v.ChatID, v.BotMsgID, v.TargetMsgID,
-		v.AuthorID, v.InitiatorID, v.Prob, v.CreatedAt.Unix(), v.Fingerprint, v.extraIDs, v.SamplePreview, why, reason); err != nil {
+		(id, chat_id, bot_msg_id, target_msg_id, author_id, initiator_id, prob, created_at, fingerprint, extra_ids, sample_preview, is_spam, why, ballots, ban_reason, owner_confirmed)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, coalesce(nullif(?, ''), '[]'), ?, 1, ?, '[]', ?, ?)`, id, v.ChatID, v.BotMsgID, v.TargetMsgID,
+		v.AuthorID, v.InitiatorID, v.Prob, v.CreatedAt.Unix(), v.Fingerprint, v.extraIDs, v.SamplePreview, why, reason, ownerConfirmed); err != nil {
 		return 0, err
 	}
 	return id, tx.Commit()

@@ -16,14 +16,14 @@ import (
 const spamVerdictRetryInterval = time.Minute
 
 func (b *Bot) acceptTalliedSpamVerdict(v storage.SpamVote, margin int) {
-	_, _ = b.acceptSpamVerdict(v, func(yes, no int) (bool, string, bool) {
+	_, _ = b.acceptSpamVerdict(v, false, func(yes, no int) (bool, string, bool) {
 		spam, decided := voteVerdict(yes, no, margin)
 		return spam, fmt.Sprintf("голоса %d:%d", yes, no), decided
 	})
 }
 
-func (b *Bot) acceptSpamVerdict(v storage.SpamVote, decide func(yes, no int) (bool, string, bool)) (bool, error) {
-	id, err := b.db.AcceptSpamVerdict(b.runCtx, v.ChatID, v.BotMsgID, decide)
+func (b *Bot) acceptSpamVerdict(v storage.SpamVote, ownerConfirmed bool, decide func(yes, no int) (bool, string, bool)) (bool, error) {
+	id, err := b.db.AcceptSpamVerdict(b.runCtx, v.ChatID, v.BotMsgID, ownerConfirmed, decide)
 	if err != nil || id == 0 {
 		if err != nil {
 			b.log.Warn("accept spam verdict", "err", err, "chat", v.ChatID, "message", v.BotMsgID)
@@ -357,7 +357,7 @@ func (b *Bot) executeSpamBan(v storage.SpamVote, reason, why string) (banned boo
 		return false, 0
 	}
 	defer unlock()
-	id, err := b.db.BeginDirectSpamDecision(b.runCtx, v, why, reason)
+	id, err := b.db.BeginDirectSpamDecision(b.runCtx, v, why, reason, b.isOwner(v.InitiatorID))
 	if err != nil {
 		b.log.Warn("save direct spam decision", "err", err, "chat", v.ChatID, "user", v.AuthorID)
 		return false, 0

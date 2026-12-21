@@ -431,7 +431,7 @@ func TestSpamDecisionOrderSurvivesChatMigration(t *testing.T) {
 	ctx := context.Background()
 	db := openTest(t)
 	const old, migrated, user = -5, -10005, 7
-	verdict, err := db.BeginDirectSpamDecision(ctx, SpamVote{ChatID: old, AuthorID: user}, "test", "test")
+	verdict, err := db.BeginDirectSpamDecision(ctx, SpamVote{ChatID: old, AuthorID: user}, "test", "test", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +445,7 @@ func TestSpamDecisionOrderSurvivesChatMigration(t *testing.T) {
 	if current, err := db.SpamBanStillCurrent(ctx, migrated, user, verdict); err != nil || current {
 		t.Fatalf("migrated pardon lost its order: %t / %v", current, err)
 	}
-	next, err := db.BeginDirectSpamDecision(ctx, SpamVote{ChatID: migrated, AuthorID: user}, "test", "test")
+	next, err := db.BeginDirectSpamDecision(ctx, SpamVote{ChatID: migrated, AuthorID: user}, "test", "test", false)
 	if err != nil || next <= pardon.PardonID {
 		t.Fatalf("next decision=%d, pardon=%d / %v", next, pardon.PardonID, err)
 	}
@@ -647,7 +647,7 @@ func TestSpamFanoutRecoversLegacyOutcomeAndMigratesTargets(t *testing.T) {
 	if ok, err := db.PutSpamVoteOnce(ctx, v); err != nil || !ok {
 		t.Fatalf("insert vote: %t / %v", ok, err)
 	}
-	id, err := db.AcceptSpamVerdict(ctx, oldSource, v.BotMsgID, func(int, int) (bool, string, bool) {
+	id, err := db.AcceptSpamVerdict(ctx, oldSource, v.BotMsgID, false, func(int, int) (bool, string, bool) {
 		return true, "test", true
 	})
 	if err != nil || id == 0 {
@@ -664,6 +664,7 @@ func TestSpamFanoutRecoversLegacyOutcomeAndMigratesTargets(t *testing.T) {
 		"DROP TABLE pending_spam_samples",
 		"ALTER TABLE spam_votes DROP COLUMN sample_preview",
 		"ALTER TABLE spam_verdicts DROP COLUMN sample_preview",
+		"ALTER TABLE spam_verdicts DROP COLUMN owner_confirmed",
 		"ALTER TABLE spam_votes DROP COLUMN fingerprint",
 		"ALTER TABLE spam_votes DROP COLUMN extra_ids",
 		"ALTER TABLE spam_verdicts DROP COLUMN fingerprint",

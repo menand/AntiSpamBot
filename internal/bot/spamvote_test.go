@@ -238,6 +238,7 @@ func TestGoldenVoteInstantResolve(t *testing.T) {
 		t.Helper()
 		if err := db.PutSpamVote(context.Background(), storage.SpamVote{
 			ChatID: testChatID, BotMsgID: 7, TargetMsgID: 555,
+			Fingerprint: "group-sample", SamplePreview: "preview",
 			AuthorID: 42, Prob: 100, CreatedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
@@ -249,15 +250,20 @@ func TestGoldenVoteInstantResolve(t *testing.T) {
 		data        string
 		wantBans    int
 		wantSpamBan bool
+		owner       bool
 	}{
-		{"админ: спам — banRevoke", "sv:1", 1, true},
-		{"админ: не спам — только плашка", "sv:0", 0, false},
+		{"админ: спам — banRevoke", "sv:1", 1, true, false},
+		{"владелец: спам", "sv:1", 1, true, true},
+		{"админ: не спам — только плашка", "sv:0", 0, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			b, db, fc := newFlowBot(t)
 			serviceableChat(t, b, db, testChatID)
 			fc.resp["getChatMember"] = adminJSON
+			if tc.owner {
+				b.cfg.OwnerIDs = map[int64]struct{}{9: {}}
+			}
 			seedVote(t, db)
 
 			if err := b.handleSpamVoteCallback(nil, voteQuery(9, tc.data)); err != nil {
@@ -268,6 +274,12 @@ func TestGoldenVoteInstantResolve(t *testing.T) {
 			}
 			if banned, err := db.IsSpamBanned(ctx, 42); err != nil || banned != tc.wantSpamBan {
 				t.Fatalf("IsSpamBanned = %v (err %v), want %v", banned, err, tc.wantSpamBan)
+			}
+			if known, err := db.TrackSpamMessage(ctx, -2, 77, 1, "group-sample"); err != nil || known != tc.owner {
+				t.Fatalf("group vote approval: known=%v err=%v", known, err)
+			}
+			if samples, err := db.DueSpamSamples(ctx, testBotID, 10, time.Now()); err != nil || len(samples) != boolInt(tc.wantSpamBan && !tc.owner) {
+				t.Fatalf("pending samples: %v %v", samples, err)
 			}
 			kinds := statsKinds(t, db, testChatID, 42)
 			if kinds[storage.EventSpamBan] != boolInt(tc.wantSpamBan) {

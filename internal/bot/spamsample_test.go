@@ -46,7 +46,8 @@ func TestSpamSampleOwnerCanDecline(t *testing.T) {
 	b, db, fc := newFlowBot(t)
 	serviceableChat(t, b, db, testChatID)
 	b.cfg.OwnerIDs = map[int64]struct{}{9: {}, 10: {}}
-	cmd := reportCommand(9, &telego.User{ID: 777})
+	fc.respSeq["getChatMember"] = []string{strings.Replace(goldenAdminJSON, `"id":9`, `"id":8`, 1), ""}
+	cmd := reportCommand(8, &telego.User{ID: 777})
 	cmd.ReplyToMessage.Text = "<test> & 👍"
 	if err := b.handleSpamCommand(nil, cmd); err != nil {
 		t.Fatal(err)
@@ -93,7 +94,8 @@ func TestSpamSampleStickerAndRetry(t *testing.T) {
 	b, db, fc := newFlowBot(t)
 	serviceableChat(t, b, db, testChatID)
 	b.cfg.OwnerIDs = map[int64]struct{}{9: {}}
-	cmd := reportCommand(9, &telego.User{ID: 777})
+	fc.respSeq["getChatMember"] = []string{strings.Replace(goldenAdminJSON, `"id":9`, `"id":8`, 1), ""}
+	cmd := reportCommand(8, &telego.User{ID: 777})
 	cmd.ReplyToMessage.Sticker = &telego.Sticker{FileID: "preview", FileUniqueID: "fingerprint"}
 	fc.err["sendSticker"] = &telegoapi.Error{ErrorCode: 429, Parameters: &telegoapi.ResponseParameters{RetryAfter: 300}}
 	if err := b.handleSpamCommand(nil, cmd); err != nil {
@@ -110,5 +112,15 @@ func TestSpamSampleStickerAndRetry(t *testing.T) {
 	}
 	if known, err := db.TrackSpamMessage(b.runCtx, -2, 99, 1, spamFingerprint(cmd.ReplyToMessage)); err != nil || known {
 		t.Fatal("failed delivery enabled autoban")
+	}
+}
+
+func TestSpamSampleKeepsFullCaption(t *testing.T) {
+	b, _, _ := newFlowBot(t)
+	b.cfg.OwnerIDs = map[int64]struct{}{9: {}}
+	m := &telego.Message{From: &telego.User{ID: 777}, Caption: strings.Repeat("я", 1500), CaptionEntities: []telego.MessageEntity{{URL: "https://example.org", Length: 1}}}
+	var p samplePreview
+	if err := json.Unmarshal([]byte(b.spamSamplePreview(m)), &p); err != nil || p.Original == nil || *p.Original != m.Caption || len(p.Links) != 1 || p.Links[0] != m.CaptionEntities[0].URL || strings.Contains(p.Text, m.Caption) {
+		t.Fatalf("full caption or preview incorrect: %v", err)
 	}
 }

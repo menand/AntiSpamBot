@@ -190,11 +190,12 @@ func (b *Bot) handleSpamVoteCallback(ctx *th.Context, query telego.CallbackQuery
 		// админу честное «уже закрыто», а не ложное «решено».
 		role := "админ "
 		toast := "Решено голосом админа."
-		if dm {
+		owner := b.isOwner(voter)
+		if owner {
 			role = "владелец "
 			toast = "Решение владельца принято."
 		}
-		taken, err := b.acceptSpamVerdict(v, func(int, int) (bool, string, bool) {
+		taken, err := b.acceptSpamVerdict(v, owner, func(int, int) (bool, string, bool) {
 			return isSpamVote, role + userLabel(query.From), true
 		})
 		if err != nil {

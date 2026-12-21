@@ -727,6 +727,7 @@ func TestOwnerDMSpamVoteResolvesGroupVote(t *testing.T) {
 			ctx := b.runCtx
 			if err := db.PutSpamVote(ctx, storage.SpamVote{
 				ChatID: testChatID, BotMsgID: botMsgID, TargetMsgID: targetMsgID, AuthorID: testUserID, CreatedAt: time.Now(),
+				Fingerprint: "dm-sample", SamplePreview: "preview",
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -764,6 +765,9 @@ func TestOwnerDMSpamVoteResolvesGroupVote(t *testing.T) {
 			}
 			if _, found, err := db.GetSpamVote(ctx, testChatID, botMsgID); err != nil || found {
 				t.Fatalf("the original vote must close: found=%v err=%v", found, err)
+			}
+			if known, err := db.TrackSpamMessage(ctx, -2, 77, 1, "dm-sample"); err != nil || known != tc.ban {
+				t.Fatalf("owner DM approval: known=%v err=%v", known, err)
 			}
 			if got := fc.callCount("banChatMember"); got != boolInt(tc.ban) {
 				t.Fatalf("banChatMember calls = %d, want %d", got, boolInt(tc.ban))

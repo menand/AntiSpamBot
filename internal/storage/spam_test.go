@@ -525,7 +525,7 @@ func TestSpamFingerprintRequiresConfirmedBan(t *testing.T) {
 		if known, err := db.TrackSpamMessage(ctx, -1, 7, 30, "test"); err != nil || known {
 			t.Fatalf("early match: %v %v", known, err)
 		}
-		id, err := db.AcceptSpamVerdict(ctx, -1, v.BotMsgID, func(int, int) (bool, string, bool) { return outcome != SpamCleared, "test", true })
+		id, err := db.AcceptSpamVerdict(ctx, -1, v.BotMsgID, false, func(int, int) (bool, string, bool) { return outcome != SpamCleared, "test", true })
 		if err != nil {
 			t.Fatal(err)
 		}
