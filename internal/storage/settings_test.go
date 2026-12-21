@@ -359,3 +359,35 @@ func TestPreserveCaptchaModesOnUpgrade(t *testing.T) {
 		}
 	}
 }
+
+func TestFuzzySpamUpgrade(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "settings.db")
+	for step := 0; step < 3; step++ {
+		db, err := Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch step {
+		case 0:
+			_, err = db.sql.ExecContext(ctx, `INSERT INTO chat_settings(chat_id) VALUES (-1);
+    ALTER TABLE chat_settings DROP COLUMN fuzzy_spam_enabled`)
+		case 1, 2:
+			for _, id := range []int64{-1, -2} {
+				s, readErr := db.GetChatSettings(ctx, id)
+				if readErr != nil || s.FuzzySpamEnabled != (id == -2 || step == 1) {
+					t.Fatalf("step %d chat %d: enabled=%v err=%v", step, id, s.FuzzySpamEnabled, readErr)
+				}
+			}
+			if step == 1 {
+				err = db.SetFuzzySpamEnabled(ctx, -1, false)
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

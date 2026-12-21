@@ -121,3 +121,28 @@ func (d *DB) DecideSpamSample(ctx context.Context, id, chatID, botID int64, sour
 	}
 	return cards, tx.Commit()
 }
+
+// FuzzySpamSamples возвращает только оригиналы. Старые превью могут быть обрезаны.
+// Закрываем rows до сравнения, чтобы не держать единственное соединение БД.
+func (d *DB) FuzzySpamSamples(ctx context.Context, chatID int64) (map[string]string, error) {
+	rows, err := d.sql.QueryContext(ctx, `SELECT fingerprint, json_extract(message_json, '$.Original')
+		FROM confirmed_spam
+		WHERE COALESCE((SELECT fuzzy_spam_enabled FROM chat_settings WHERE chat_id = ?), 1) = 1
+		AND json_valid(message_json)`, chatID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck
+	samples := make(map[string]string)
+	for rows.Next() {
+		var fingerprint string
+		var text sql.NullString
+		if err := rows.Scan(&fingerprint, &text); err != nil {
+			return nil, err
+		}
+		if text.String != "" {
+			samples[fingerprint] = text.String
+		}
+	}
+	return samples, rows.Err()
+}

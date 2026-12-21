@@ -198,6 +198,7 @@ CREATE TABLE IF NOT EXISTS chat_settings (
     -- для режима greet.
     reply_entities          TEXT,
     silent_announce_enabled INTEGER NOT NULL DEFAULT 1,
+    fuzzy_spam_enabled      INTEGER NOT NULL DEFAULT 1,
     spam_check_enabled      INTEGER NOT NULL DEFAULT 0,
     spam_threshold          INTEGER, -- легаси (вердикт теперь бинарный); колонка живёт ради миграций
     spam_whitelist_msgs     INTEGER, -- NULL = 5; сообщений до белого списка

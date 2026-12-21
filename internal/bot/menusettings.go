@@ -45,6 +45,7 @@ func (b *Bot) renderChatSettings(ctx *th.Context, query telego.CallbackQuery, ch
 			"✉️ После капчи: <b>%s</b>%s\n"+
 			"📊 Ежедневная сводка в чат: <b>%s</b> в <b>%s МСК</b>\n"+
 			"😴 Возвращение молчунов: <b>%s</b>\n"+
+			"Автобан за похожий спам: <b>%s</b> (точные повторы блокируются всегда)\n"+
 			"🤖 ИИ-антиспам: <b>%s</b> (порог доверия — %d %s, перевес — %d %s)\n"+
 			"👻 Эфемерные сообщения (капчу и ответы на команды модерации видит только адресат): <b>%s</b>\n"+
 			"🧫 Карантин новичков (только текст, без ссылок и пересылок): <b>%s</b> (длительность: <b>%s</b>)",
@@ -55,6 +56,7 @@ func (b *Bot) renderChatSettings(ctx *th.Context, query telego.CallbackQuery, ch
 		onOffLabel(s.DailyStatsEnabled),
 		mskHourLabel(digestHourUTC),
 		onOffLabel(s.SilentAnnounceEnabled),
+		onOffLabel(s.FuzzySpamEnabled),
 		spamLabel, spamWhitelist, pluralRU(spamWhitelist, "сообщение", "сообщения", "сообщений"),
 		spamMargin, pluralRU(spamMargin, "голос", "голоса", "голосов"),
 		onOffLabel(s.EphemeralEnabled),
@@ -95,6 +97,10 @@ func (b *Bot) renderChatSettings(ctx *th.Context, query telego.CallbackQuery, ch
 				WithCallbackData(fmt.Sprintf("menu:sil:%d", chatID)),
 		},
 	)
+	rows = append(rows, []telego.InlineKeyboardButton{
+		tu.InlineKeyboardButton(toggleLabel("Автобан за похожий спам", s.FuzzySpamEnabled)).
+			WithCallbackData(fmt.Sprintf("menu:fuzzy:%d", chatID)),
+	})
 	// ИИ-антиспам — отдельной кнопкой (одна в ряду), а его пресеты — СРАЗУ
 	// под ней и только при включённой фиче: выключенную фичу настраивать
 	// нечего, экран и так плотный.

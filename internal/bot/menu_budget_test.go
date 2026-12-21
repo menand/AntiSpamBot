@@ -99,6 +99,7 @@ func TestSettingsRowsFitBudget(t *testing.T) {
 		// Одиночные (бюджет 33).
 		checkLabel("toggleLabel(Сводка)", toggleLabel("📊 Сводка", on), 1)
 		checkLabel("toggleLabel(Возвращение молчунов)", toggleLabel("😴 Возвращение молчунов", on), 1)
+		checkLabel("toggleLabel(автобан)", toggleLabel("Автобан за похожий спам", on), 1)
 		checkLabel("toggleLabel(ИИ-антиспам)", toggleLabel("🤖 ИИ-антиспам", on), 1)
 		checkLabel("toggleLabel(Карантин)", toggleLabel("🧫 Карантин новичков", on), 1)
 	}

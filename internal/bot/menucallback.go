@@ -313,6 +313,14 @@ func (b *Bot) handleChatMenuCallback(ctx *th.Context, query telego.CallbackQuery
 		return b.toggleChatSetting(ctx, query, chatID,
 			func(s storage.ChatSettings) bool { return s.SilentAnnounceEnabled },
 			b.db.SetSilentAnnounceEnabled, "silent_announce_enabled")
+	case "fuzzy":
+		chatID, ok := b.chatCallbackTarget(ctx, query, parts, 3)
+		if !ok || len(parts) != 3 {
+			return nil
+		}
+		return b.toggleChatSetting(ctx, query, chatID,
+			func(s storage.ChatSettings) bool { return s.FuzzySpamEnabled },
+			b.db.SetFuzzySpamEnabled, "fuzzy_spam_enabled")
 	case "spam":
 		chatID, ok := b.chatCallbackTarget(ctx, query, parts, 3)
 		if !ok {

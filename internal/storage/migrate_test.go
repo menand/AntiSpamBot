@@ -129,6 +129,7 @@ func TestMigrateChat_FreshNewSide(t *testing.T) {
 	greetEnts := `[{"type":"bold","offset":0,"length":6}]`
 	_ = db.SetGreetingText(ctx, old, &greet, &greetEnts)
 	_ = db.SetSilentAnnounceEnabled(ctx, old, false)
+	_ = db.SetFuzzySpamEnabled(ctx, old, false)
 	swl, svm := 10, 2
 	_ = db.SetSpamCheckEnabled(ctx, old, true)
 	// Легаси-колонка (сеттер выпилен вместе с порогом), но MigrateChat обязан
@@ -225,6 +226,9 @@ func TestMigrateChat_FreshNewSide(t *testing.T) {
 	}
 	if ms.SilentAnnounceEnabled {
 		t.Error("silent_announce_enabled=false did not migrate (still shows true default)")
+	}
+	if ms.FuzzySpamEnabled {
+		t.Error("disabled fuzzy spam check did not migrate")
 	}
 	if !ms.SpamCheckEnabled {
 		t.Error("spam_check_enabled did not migrate")

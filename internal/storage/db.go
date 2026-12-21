@@ -63,6 +63,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		{"chat_settings", "greeting_text", `ALTER TABLE chat_settings ADD COLUMN greeting_text TEXT`},
 		{"chat_settings", "silent_announce_enabled", `ALTER TABLE chat_settings ADD COLUMN silent_announce_enabled INTEGER NOT NULL DEFAULT 1`},
 		{"pending_captchas", "thread_id", `ALTER TABLE pending_captchas ADD COLUMN thread_id INTEGER NOT NULL DEFAULT 0`},
+		{"chat_settings", "fuzzy_spam_enabled", `ALTER TABLE chat_settings ADD COLUMN fuzzy_spam_enabled INTEGER NOT NULL DEFAULT 1`},
 		{"chat_settings", "spam_check_enabled", `ALTER TABLE chat_settings ADD COLUMN spam_check_enabled INTEGER NOT NULL DEFAULT 0`},
 		{"chat_settings", "spam_threshold", `ALTER TABLE chat_settings ADD COLUMN spam_threshold INTEGER`},
 		{"chat_settings", "spam_whitelist_msgs", `ALTER TABLE chat_settings ADD COLUMN spam_whitelist_msgs INTEGER`},

@@ -143,7 +143,7 @@ func (b *Bot) sendSpamSample(ctx context.Context, ownerID int64, sample storage.
 	}
 	infos, _ := b.db.GetUserInfos(ctx, []int64{sample.AuthorID})
 	text := fmt.Sprintf("<b>Добавить сообщение в базу спама?</b>\nЧат: %s\nАвтор: %s\n\n<pre>%s</pre>\n\n"+
-		"Автор уже забанен. Если добавить образец, за точный повтор в любом чате бота последует автобан без голосования.",
+		"Автор уже забанен. Если добавить образец, бот будет банить за точные повторы во всех чатах и за похожий спам там, где это включено.",
 		b.chatLink(ctx, sample.ChatID), mentionOrID(infos, sample.AuthorID), html.EscapeString(p.Text))
 	id := strconv.FormatInt(sample.ID, 10)
 	kb := tu.InlineKeyboard(tu.InlineKeyboardRow(

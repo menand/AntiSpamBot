@@ -70,8 +70,14 @@ func (b *Bot) checkKnownSpam(m *telego.Message) bool {
 		b.log.Warn("check confirmed spam", "err", err, "chat", chatID)
 		return false
 	}
+	why := "точное совпадение с подтверждённым спамом"
+	reason := "repeat"
 	if !known {
-		return false
+		why = b.similarSpam(m)
+		if why == "" {
+			return false
+		}
+		reason = why
 	}
 	bannedAlready, protected, err := b.spamBanMemberState(b.runCtx, chatID, userID)
 	if err != nil {
@@ -106,8 +112,7 @@ func (b *Bot) checkKnownSpam(m *telego.Message) bool {
 	if old > 0 {
 		b.deleteSpamMessage(b.runCtx, chatID, old)
 	}
-	const why = "точное совпадение с подтверждённым спамом"
-	banned, id := b.executeSpamBan(v, "repeat", why)
+	banned, id := b.executeSpamBan(v, reason, why)
 	b.notifyDirectSpamResult(v, banned, id, why)
 	return true
 }

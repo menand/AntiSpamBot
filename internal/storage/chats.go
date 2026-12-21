@@ -195,6 +195,7 @@ type ChatSettings struct {
 	ReplyText              sql.NullString // NULL = встроенный текст проверки (режим reply)
 	ReplyEntities          sql.NullString // JSON entities текста проверки; NULL = плоский
 	SilentAnnounceEnabled  bool           // по умолчанию true, когда строки нет
+	FuzzySpamEnabled       bool           // по умолчанию true
 	SpamCheckEnabled       bool           // по умолчанию false, когда строки нет
 	SpamThreshold          sql.NullInt64  // легаси, не читается
 	SpamWhitelistMsgs      sql.NullInt64  // NULL = 5 сообщений до белого списка
@@ -208,7 +209,7 @@ type ChatSettings struct {
 // defaultChatSettings — строка настроек для чата без сохранённой строки —
 // и безопасный фолбек, когда загрузка не удалась.
 func defaultChatSettings(chatID int64) ChatSettings {
-	return ChatSettings{ChatID: chatID, GreetingEnabled: true, SilentAnnounceEnabled: true}
+	return ChatSettings{ChatID: chatID, GreetingEnabled: true, SilentAnnounceEnabled: true, FuzzySpamEnabled: true}
 }
 
 // GetChatSettings загружает полную строку настроек чата, применяя дефолты,
@@ -224,7 +225,7 @@ func (d *DB) GetChatSettings(ctx context.Context, chatID int64) (ChatSettings, e
 		       captcha_mode, greeting_text, greeting_entities,
 		       welcome_mode, reply_text, reply_entities,
 		       silent_announce_enabled,
-		       spam_check_enabled, spam_threshold, spam_whitelist_msgs,
+		       fuzzy_spam_enabled, spam_check_enabled, spam_threshold, spam_whitelist_msgs,
 		       spam_vote_margin, reply_check_enabled,
 		       ephemeral_enabled, quarantine_enabled, quarantine_hours
 		FROM chat_settings WHERE chat_id = ?
@@ -234,7 +235,7 @@ func (d *DB) GetChatSettings(ctx context.Context, chatID int64) (ChatSettings, e
 		&s.CaptchaMode, &s.GreetingText, &s.GreetingEntities,
 		&s.WelcomeMode, &s.ReplyText, &s.ReplyEntities,
 		&silentInt,
-		&spamInt, &s.SpamThreshold, &s.SpamWhitelistMsgs,
+		&s.FuzzySpamEnabled, &spamInt, &s.SpamThreshold, &s.SpamWhitelistMsgs,
 		&s.SpamVoteMargin, &replyInt,
 		&ephInt, &qrInt, &s.QuarantineHours)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -320,6 +321,10 @@ func (d *DB) SetGreetingEnabled(ctx context.Context, chatID int64, enabled bool)
 // долгого молчания» для этого чата.
 func (d *DB) SetSilentAnnounceEnabled(ctx context.Context, chatID int64, enabled bool) error {
 	return d.setChatSetting(ctx, chatID, "silent_announce_enabled", boolToInt(enabled))
+}
+
+func (d *DB) SetFuzzySpamEnabled(ctx context.Context, chatID int64, enabled bool) error {
+	return d.setChatSetting(ctx, chatID, "fuzzy_spam_enabled", boolToInt(enabled))
 }
 
 // SetSpamCheckEnabled включает/выключает ИИ-анализ спама для этого чата.
