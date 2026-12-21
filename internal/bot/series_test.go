@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,80 @@ import (
 	"github.com/menand/AntiSpamBot/internal/captcha"
 	"github.com/menand/AntiSpamBot/internal/storage"
 )
+
+func TestRejoinWaitsForEphemeralCaptchaDeletion(t *testing.T) {
+	b, db, fc := newFlowBot(t)
+	serviceableChat(t, b, db, testChatID)
+	mode := string(captcha.ModeCircles)
+	if err := db.SetCaptchaMode(t.Context(), testChatID, &mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetEphemeralEnabled(t.Context(), testChatID, true); err != nil {
+		t.Fatal(err)
+	}
+	user := telego.User{ID: testUserID, FirstName: "Test"}
+	fc.resp["sendMessage"] = `{"ephemeral_message_id":777,"chat":{"id":-100100,"type":"supergroup"}}`
+	fc.errSeq["deleteEphemeralMessage"] = []*telegoapi.Error{{ErrorCode: 503}, nil}
+	if !b.startCaptcha(testChatID, user, 0) {
+		t.Fatal("first captcha not started")
+	}
+	left := make(chan error, 1)
+	go func() {
+		left <- b.handleChatMember(nil, memberUpdate(testChatID, user, user, "member", "left"))
+	}()
+	waitFor(t, func() bool { return fc.callCount("deleteEphemeralMessage") >= 1 })
+	if err := b.handleChatMember(nil, memberUpdate(testChatID, user, user, "left", "member")); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-left; err != nil {
+		t.Fatal(err)
+	}
+	p, ok := b.store.Get(testChatID, testUserID)
+	if !ok || p.EphemeralID != 777 {
+		t.Fatalf("new captcha missing: %v", fc.callList())
+	}
+	p.Cancel()
+	calls := strings.Join(fc.callList(), ",")
+	if fc.callCount("deleteEphemeralMessage") != 2 || fc.callCount("sendMessage") != 2 ||
+		strings.LastIndex(calls, "deleteEphemeralMessage") > strings.LastIndex(calls, "sendMessage") {
+		t.Fatal(calls)
+	}
+}
+
+func TestCaptchaPhotoDeletionRetriesBeforeNextStage(t *testing.T) {
+	b, db, fc := newFlowBot(t)
+	var log strings.Builder
+	b.log = slog.New(slog.NewTextHandler(&log, nil))
+	p := putCaptcha(b, db, testChatID, testUserID, 101)
+	fc.respSeq["sendPhoto"] = []string{replyAnchorResponse(102), replyAnchorResponse(103)}
+	fc.errSeq["deleteMessage"] = []*telegoapi.Error{{ErrorCode: 503, Description: "Service Unavailable"}, nil}
+	for stage := 1; stage <= captchaStages; stage++ {
+		if p == nil || p.Stage != stage || p.MessageID != 100+stage {
+			t.Fatalf("stage %d: %+v", stage, p)
+		}
+		p = b.advanceCaptchaStage(b.runCtx, testChatID, testUserID, p)
+	}
+	if p != nil || len(pendingRows(t, db)) != 0 || statsKinds(t, db, testChatID, testUserID)[storage.EventKick] != 1 {
+		t.Fatal("expected a single kick and a completed captcha")
+	}
+	deletes := fc.callBodies("deleteMessage")
+	if len(deletes) != 4 || deletes[0] != deletes[1] {
+		t.Fatalf("expected one retry of the original photo: %v", deletes)
+	}
+	for i, id := range []string{"101", "101", "102", "103"} {
+		if !strings.Contains(deletes[i], `"message_id":`+id) {
+			t.Fatalf("wrong photo removed: %v", deletes)
+		}
+	}
+	if !strings.HasPrefix(strings.Join(fc.callList(), ","), "deleteMessage,deleteMessage,sendPhoto,") {
+		t.Fatalf("retry must precede the reminder: %v", fc.callList())
+	}
+	for _, field := range []string{"level=WARN", "delete expired captcha stage", "stage=1", "message_id=101", "code=503", "attempts=2", "resolved=true"} {
+		if !strings.Contains(log.String(), field) {
+			t.Fatalf("missing %s in %s", field, log.String())
+		}
+	}
+}
 
 // TestCaptchaSeriesThreeStages — молчание проходит все три стадии серии и
 // только потом наказывается ОДИН раз: два промежуточных таймаута не пишут

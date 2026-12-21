@@ -600,7 +600,7 @@ func (b *Bot) restoredCaptchaUserDeparted(ctx context.Context, row storage.Pendi
 		UserID: row.UserID,
 	})
 	if err != nil {
-		b.log.Debug("restored captcha liveness", "err", err,
+		telegramErrorLog(b.log, err).Warn("restored captcha liveness",
 			"chat", row.ChatID, "user", row.UserID)
 		return false
 	}
@@ -611,18 +611,10 @@ func (b *Bot) restoredCaptchaUserDeparted(ctx context.Context, row storage.Pendi
 		b.log.Warn("delete expired pending of departed user", "err", err)
 	}
 	b.recordLeftEvent(ctx, row.ChatID, row.UserID, "left while offline")
-	// releaseOnAbort на живом ctx съел бы бюджет рестарта лестницей ретраев —
-	// гоняем асинхронно на своём bounded-бюджете.
-	if m.MemberStatus() == telego.MemberStatusLeft {
-		rowChatID, rowUserID := row.ChatID, row.UserID
-		if unlock, err := b.rights.lock(ctx, rowChatID, rowUserID, false); err == nil {
-			b.goSafe("releaseDepartedRestore", func() {
-				defer unlock()
-				rctx, rcancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer rcancel()
-				b.releaseOnAbort(rctx, rowChatID, rowUserID)
-			})
-		}
+	if unlock, err := b.rights.lock(ctx, row.ChatID, row.UserID, false); err == nil {
+		b.cleanupRestoredCaptcha(row, m.MemberStatus() == telego.MemberStatusLeft, unlock)
+	} else {
+		b.log.Warn("lock departed captcha cleanup", "err", err, "chat", row.ChatID, "user", row.UserID)
 	}
 	b.log.Info("expired captcha closed — user left while offline",
 		"chat", row.ChatID, "user", row.UserID)

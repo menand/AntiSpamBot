@@ -63,9 +63,7 @@ func (b *Bot) handleReplyWithBotCommand(ctx *th.Context, message telego.Message)
 			"Не получилось отправить — проверь мои права на отправку сообщений.")
 		return nil
 	}
-	if err := b.deleteMessage(b.runCtx, chatID, message.MessageID); err != nil {
-		b.log.Debug("delete replywithbot command", "err", err, "chat", chatID)
-	}
+	b.cleanupMessage(b.runCtx, chatID, message.MessageID, "delete replywithbot command")
 	b.log.Info("reply with bot", "chat", chatID, "by", message.From.ID,
 		"target", target.From.ID, "msg", target.MessageID)
 	return nil

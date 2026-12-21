@@ -11,6 +11,7 @@ import (
 	th "github.com/mymmrac/telego/telegohandler"
 	tu "github.com/mymmrac/telego/telegoutil"
 
+	"github.com/menand/AntiSpamBot/internal/captcha"
 	"github.com/menand/AntiSpamBot/internal/storage"
 )
 
@@ -159,11 +160,7 @@ func (b *Bot) handleChatMember(ctx *th.Context, update telego.Update) error {
 				b.log.Warn("delete pending of promoted admin", "err", err,
 					"chat", upd.Chat.ID, "user", user.ID)
 			}
-			if err := b.deleteBotMessage(ctx, upd.Chat.ID,
-				p.MessageID, p.EphemeralID, p.UserID); err != nil {
-				b.log.Debug("delete captcha of promoted admin (already gone?)",
-					"err", err, "chat", upd.Chat.ID)
-			}
+			b.deleteCheckMessage(ctx, upd.Chat.ID, p.UserID, p.MessageID, p.EphemeralID, "delete captcha of promoted admin")
 			if err := b.db.RecordEvent(ctx, upd.Chat.ID, user.ID,
 				storage.EventPass, time.Now(), ""); err != nil {
 				b.log.Warn("record pass event (promoted mid-captcha)", "err", err,
@@ -204,16 +201,24 @@ func (b *Bot) handleChatMember(ctx *th.Context, update telego.Update) error {
 		if !botOrigin {
 			b.retireDeferredOnDeparture(upd.Chat.ID, user.ID)
 		}
-		if p, ok := b.store.Take(upd.Chat.ID, user.ID); ok {
+		// Новый вход может прийти в той же пачке. До последнего удаления
+		// не даём runCaptcha выдать карточку с тем же эфемерным ID.
+		p, _ := b.store.Get(upd.Chat.ID, user.ID)
+		if p != nil {
+			unlock, err := b.rights.lock(b.runCtx, upd.Chat.ID, user.ID, false)
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			p, _ = b.store.TakeMatch(upd.Chat.ID, user.ID, func(live *captcha.Pending) bool { return live == p })
+		}
+		if p != nil {
 			p.Cancel()
 			if err := b.db.DeletePending(b.runCtx, upd.Chat.ID, user.ID); err != nil {
 				b.log.Warn("delete pending of departed user", "err", err,
 					"chat", upd.Chat.ID, "user", user.ID)
 			}
-			if err := b.deleteBotMessage(b.runCtx, upd.Chat.ID, p.MessageID, p.EphemeralID, p.UserID); err != nil {
-				b.log.Debug("delete captcha after user left (already gone?)",
-					"err", err, "chat", upd.Chat.ID, "msg", p.MessageID)
-			}
+			b.deleteCheckMessage(b.runCtx, upd.Chat.ID, p.UserID, p.MessageID, p.EphemeralID, "delete captcha after user left")
 			// Не пасс и не провал — отдельный счётчик, чтобы воронка в
 			// статистике сходилась (иначе такие юзеры навсегда в «В процессе»).
 			if !botOrigin {

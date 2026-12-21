@@ -4,12 +4,94 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mymmrac/telego/telegoapi"
+	"github.com/valyala/fasthttp"
 )
+
+func TestTelegramErrorLogFastHTTPTimeout(t *testing.T) {
+	var log strings.Builder
+	logger := slog.New(slog.NewTextHandler(&log, nil))
+	err := fmt.Errorf("request call: fasthttp do request: %w", fasthttp.ErrTimeout)
+	telegramErrorLog(logger, err).Warn("delete captcha")
+	if !strings.Contains(log.String(), "err=timeout") {
+		t.Fatal(log.String())
+	}
+}
+
+func TestDeleteCheckMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failure   *telegoapi.Error
+		wantCalls int
+		wantLog   string
+	}{
+		{"already gone", &telegoapi.Error{ErrorCode: 400, Description: "Bad Request: message to delete not found"}, 1, ""},
+		{"forbidden", &telegoapi.Error{ErrorCode: 403, Description: "Forbidden"}, 1, "code=403"},
+		{"exhausted", &telegoapi.Error{ErrorCode: 503, Description: "Service Unavailable"}, len(kickUnbanBackoffs), "code=503"},
+		{"flood wait exceeds deadline", &telegoapi.Error{ErrorCode: 429, Parameters: &telegoapi.ResponseParameters{RetryAfter: 30}}, 1, "retry_after=30"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _, fc := newFlowBot(t)
+			var log strings.Builder
+			b.log = slog.New(slog.NewTextHandler(&log, nil))
+			fc.err["deleteEphemeralMessage"] = tc.failure
+			ctx := t.Context()
+			if tc.failure.ErrorCode == 429 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
+				defer cancel()
+			}
+			b.deleteCheckMessage(ctx, testChatID, testUserID, 0, 42, "delete captcha")
+			calls := fc.callBodies("deleteEphemeralMessage")
+			if len(calls) != tc.wantCalls || fc.callCount("deleteMessage") != 0 {
+				t.Fatalf("unexpected calls: %v", fc.callList())
+			}
+			for _, body := range calls {
+				if !strings.Contains(body, `"ephemeral_message_id":42`) || !strings.Contains(body, `"receiver_user_id":7`) {
+					t.Fatal(body)
+				}
+			}
+			if tc.wantLog == "" {
+				if log.Len() != 0 {
+					t.Fatal(log.String())
+				}
+				return
+			}
+			if strings.Count(log.String(), "level=WARN") != 1 {
+				t.Fatalf("expected one warning: %s", log.String())
+			}
+			for _, field := range []string{tc.wantLog, "chat=-100100", "user=7", "ephemeral_message_id=42", "resolved=false"} {
+				if !strings.Contains(log.String(), field) {
+					t.Fatalf("missing %s in %s", field, log.String())
+				}
+			}
+		})
+	}
+}
+
+func TestCleanupMessageWarnings(t *testing.T) {
+	b, _, fc := newFlowBot(t)
+	var log strings.Builder
+	b.log = slog.New(slog.NewTextHandler(&log, nil))
+	fc.errSeq["deleteMessage"] = []*telegoapi.Error{
+		{ErrorCode: 400, Description: "message to delete not found"},
+		{ErrorCode: 403, Description: "Forbidden"},
+	}
+	b.cleanupMessage(t.Context(), testChatID, 101, "delete command")
+	b.cleanupMessage(t.Context(), testChatID, 102, "delete command")
+	if strings.Count(log.String(), "level=WARN") != 1 || !strings.Contains(log.String(), "message_id=102") {
+		t.Fatal(log.String())
+	}
+	telegramErrorLog(b.log, errors.New("POST https://example.invalid/botSECRET")).Warn("request failed")
+	if strings.Contains(log.String(), "SECRET") {
+		t.Fatal("request URL leaked into log")
+	}
+}
 
 func TestRetryAfterDelay(t *testing.T) {
 	if _, ok := retryAfterDelay(nil); ok {

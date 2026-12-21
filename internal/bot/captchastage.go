@@ -264,7 +264,7 @@ func (b *Bot) sendCaptchaStage(ctx context.Context, settings storage.ChatSetting
 	if kickoff.Err() != nil {
 		live, cancel := b.liveCtx()
 		defer cancel()
-		_ = b.deleteBotMessage(live, chatID, msg.MessageID, msg.EphemeralMessageID, userID)
+		b.deleteCheckMessage(live, chatID, userID, msg.MessageID, msg.EphemeralMessageID, "delete cancelled captcha")
 		return nil
 	}
 
@@ -281,9 +281,7 @@ func (b *Bot) sendCaptchaStage(ctx context.Context, settings storage.ChatSetting
 		UserID: userID,
 	}); merr == nil {
 		if s := m.MemberStatus(); !m.MemberIsMember() {
-			if derr := b.deleteBotMessage(ctx, chatID, msg.MessageID, msg.EphemeralMessageID, userID); derr != nil {
-				b.log.Debug("delete captcha of departed user", "err", derr, "chat", chatID)
-			}
+			b.deleteCheckMessage(ctx, chatID, userID, msg.MessageID, msg.EphemeralMessageID, "delete captcha of departed user")
 			finish(storage.EventLeft)
 			return nil
 		} else if s == "administrator" || s == "creator" {
@@ -296,15 +294,13 @@ func (b *Bot) sendCaptchaStage(ctx context.Context, settings storage.ChatSetting
 			// liveCtx, как у самой ветки промоушена: воронку надо закрыть
 			// даже при дренаже.
 			pctx, pcancel := b.liveCtx()
-			if derr := b.deleteBotMessage(pctx, chatID, msg.MessageID, msg.EphemeralMessageID, userID); derr != nil {
-				b.log.Debug("delete captcha of promoted admin", "err", derr, "chat", chatID)
-			}
+			b.deleteCheckMessage(pctx, chatID, userID, msg.MessageID, msg.EphemeralMessageID, "delete captcha of promoted admin")
 			finish(storage.EventPass)
 			pcancel()
 			return nil
 		}
 	} else {
-		b.log.Debug("captcha liveness check", "err", merr, "chat", chatID, "user", userID)
+		telegramErrorLog(b.log, merr).Warn("captcha liveness check", "chat", chatID, "user", userID)
 	}
 
 	expires := time.Now().Add(interval)
@@ -315,7 +311,7 @@ func (b *Bot) sendCaptchaStage(ctx context.Context, settings storage.ChatSetting
 	if !activated {
 		live, cancel := b.liveCtx()
 		defer cancel()
-		_ = b.deleteBotMessage(live, chatID, msg.MessageID, msg.EphemeralMessageID, userID)
+		b.deleteCheckMessage(live, chatID, userID, msg.MessageID, msg.EphemeralMessageID, "delete unactivated captcha")
 		if err != nil {
 			b.log.Warn("activate prepared captcha", "err", err, "chat", chatID, "user", userID)
 			finish(storage.EventAbort)
@@ -327,7 +323,7 @@ func (b *Bot) sendCaptchaStage(ctx context.Context, settings storage.ChatSetting
 	if p == nil {
 		dctx, cancel := b.liveCtx()
 		defer cancel()
-		_ = b.deleteBotMessage(dctx, chatID, msg.MessageID, msg.EphemeralMessageID, userID)
+		b.deleteCheckMessage(dctx, chatID, userID, msg.MessageID, msg.EphemeralMessageID, "delete unpublished captcha")
 		return nil
 	}
 
@@ -370,9 +366,7 @@ func (b *Bot) sendNextCaptchaStage(parent context.Context, chatID, userID int64,
 			}
 		}
 	}()
-	if err := b.deleteBotMessage(ctx, chatID, p.MessageID, p.EphemeralID, userID); err != nil {
-		b.log.Debug("delete expired captcha stage", "err", err, "chat", chatID, "user", userID)
-	}
+	b.deleteCheckMessage(ctx, chatID, userID, p.MessageID, p.EphemeralID, "delete expired captcha stage", "stage", p.Stage)
 	return b.sendCaptchaStage(ctx, settings, next)
 }
 
@@ -456,10 +450,7 @@ func (b *Bot) advanceCaptchaStage(ctx context.Context, chatID, userID int64, p *
 	// отправленное сообщение останется висеть с живой клавиатурой.
 	// Проверка через Get, НЕ Take: изымать живую стадию здесь нельзя.
 	if cur, ok := b.store.Get(chatID, userID); !ok || cur != next {
-		if derr := b.deleteBotMessage(ctx, chatID, next.MessageID, next.EphemeralID, userID); derr != nil {
-			b.log.Debug("delete captcha of already-resolved stage",
-				"err", derr, "chat", chatID, "user", userID, "msg", next.MessageID)
-		}
+		b.deleteCheckMessage(ctx, chatID, userID, next.MessageID, next.EphemeralID, "delete captcha of already-resolved stage", "stage", next.Stage)
 		return nil
 	}
 	return next
@@ -489,9 +480,7 @@ func (b *Bot) cancelCaptchaSilent(chatID, userID int64) bool {
 	if err := b.db.DeletePending(ctx, chatID, userID); err != nil {
 		b.log.Warn("delete pending of punished user", "err", err, "chat", chatID, "user", userID)
 	}
-	if err := b.deleteBotMessage(ctx, chatID, p.MessageID, p.EphemeralID, userID); err != nil {
-		b.log.Debug("delete captcha of punished user (already gone?)", "err", err, "chat", chatID)
-	}
+	b.deleteCheckMessage(ctx, chatID, userID, p.MessageID, p.EphemeralID, "delete captcha of punished user")
 	return true
 }
 
@@ -546,10 +535,7 @@ func (b *Bot) punishAttempt(ctx context.Context, chatID, userID int64,
 }
 
 func (b *Bot) onFail(ctx context.Context, p *captcha.Pending, reason string) error {
-	if err := b.deleteBotMessage(ctx, p.ChatID, p.MessageID, p.EphemeralID, p.UserID); err != nil {
-		b.log.Warn("delete captcha on fail/timeout",
-			"err", err, "chat", p.ChatID, "msg", p.MessageID, "reason", reason)
-	}
+	b.deleteCheckMessage(ctx, p.ChatID, p.UserID, p.MessageID, p.EphemeralID, "delete captcha on fail/timeout", "stage", p.Stage, "reason", reason)
 
 	// Событие и уведомление — ПОСЛЕ успешного действия: упавший бан не должен
 	// оставлять в статистике бан, которого не было. Провал действия при уже

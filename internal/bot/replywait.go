@@ -69,8 +69,8 @@ func (b *Bot) replyWaitSatisfied(chatID, userID int64) (*replyPending, error) {
 		if _, err := b.api.EditMessageReplyMarkup(ctx, &telego.EditMessageReplyMarkupParams{
 			ChatID:    tu.ID(chatID),
 			MessageID: msgID,
-		}); err != nil {
-			b.log.Debug("remove reply-approve button", "err", err, "chat", chatID, "msg", msgID)
+		}); err != nil && !isNotModified(err) {
+			telegramErrorLog(b.log, err).Warn("remove reply-approve button", "chat", chatID, "message_id", msgID)
 		}
 	}
 	b.log.Info("reply check passed", "chat", chatID, "user", userID, "stage", p.Stage)
@@ -481,10 +481,7 @@ func (b *Bot) advanceReplyWait(ctx context.Context, chatID, userID int64, p *rep
 		// что предзаписанную строку N+1 чистим здесь — satisfier
 		// гасил СВОЮ (старую) стадию.
 		if msgID != 0 {
-			if derr := b.deleteMessage(ctx, chatID, msgID); derr != nil {
-				b.log.Debug("delete reminder of already-satisfied wait",
-					"err", derr, "chat", chatID, "msg", msgID)
-			}
+			b.deleteCheckMessage(ctx, chatID, userID, msgID, 0, "delete reminder of already-satisfied wait")
 		}
 		if err := b.db.DeletePendingReplyIf(ctx, chatID, userID, p.Stage+1); err != nil {
 			// Выжившая строка N+1 воскресила бы фантомное ожидание при
@@ -510,7 +507,5 @@ func (b *Bot) deleteReplyAnchor(ctx context.Context, chatID, userID int64, msgID
 	if err := b.db.DeleteGreetingIfMsg(ctx, chatID, userID, msgID); err != nil {
 		b.log.Warn("forget reply anchor", "err", err, "chat", chatID, "user", userID, "msg", msgID)
 	}
-	if err := b.deleteMessage(ctx, chatID, msgID); err != nil {
-		b.log.Debug("delete reply anchor", "err", err, "chat", chatID, "msg", msgID)
-	}
+	b.deleteCheckMessage(ctx, chatID, userID, msgID, 0, "delete reply anchor")
 }

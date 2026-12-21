@@ -60,7 +60,7 @@ func (b *Bot) sendScreenParams(ctx context.Context, userID int64, kind string,
 // экран того же вида. Вызывается ПОСЛЕ удачной отправки: упавшая отправка
 // обязана оставить прошлый экран на месте. Удаление best-effort — сообщение
 // могло быть стёрто юзером, устареть или упереться в сеть; сорванная чистка
-// не повод ломать показ, поэтому в логе только Debug. Сам своп живёт на
+// не повод ломать показ. Сам своп живёт на
 // runCtx (запись в БД — это всегда runCtx, см. Context discipline), а
 // удаление — на ctx вызова: если хендлер уже заканчивается, теряется лишь
 // чистка, и прошлый экран останется до следующего показа.
@@ -73,7 +73,7 @@ func (b *Bot) replaceScreen(ctx context.Context, userID int64, kind string, mess
 	if old == 0 {
 		return
 	}
-	if err := b.deleteMessage(ctx, userID, old); err != nil {
-		b.log.Debug("delete prev dm screen", "err", err, "user", userID, "kind", kind)
+	if err := b.deleteMessage(ctx, userID, old); err != nil && !isMissingDeleteTarget(err) {
+		telegramErrorLog(b.log, err).Warn("delete prev dm screen", "user", userID, "kind", kind, "message_id", old)
 	}
 }

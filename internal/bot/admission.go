@@ -190,9 +190,7 @@ func (b *Bot) executeAdmission(ctx context.Context, row *storage.PendingAdmissio
 	}
 
 	if row.MessageID > 0 || row.EphemeralID > 0 {
-		if err := b.deleteBotMessage(ctx, chatID, row.MessageID, row.EphemeralID, userID); err != nil {
-			b.log.Debug("delete admitted captcha", "err", err, "chat", chatID, "user", userID)
-		}
+		b.deleteCheckMessage(ctx, chatID, userID, row.MessageID, row.EphemeralID, "delete admitted captcha")
 	}
 	if row.Action != storage.AdmissionCaptcha {
 		return nil
@@ -211,9 +209,7 @@ func (b *Bot) retireBannedAdmission(ctx context.Context, row storage.PendingAdmi
 		return err
 	}
 	if row.MessageID > 0 || row.EphemeralID > 0 {
-		if err := b.deleteBotMessage(ctx, row.ChatID, row.MessageID, row.EphemeralID, row.UserID); err != nil {
-			b.log.Debug("delete banned user's captcha", "err", err, "chat", row.ChatID, "user", row.UserID)
-		}
+		b.deleteCheckMessage(ctx, row.ChatID, row.UserID, row.MessageID, row.EphemeralID, "delete banned user's captcha")
 	}
 	return nil
 }

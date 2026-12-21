@@ -163,8 +163,8 @@ func (b *Bot) replySpamFirstClick(ctx *th.Context, query telego.CallbackQuery) e
 		Text:        confirmText,
 		ParseMode:   telego.ModeHTML,
 		ReplyMarkup: confirmKB,
-	}); err != nil {
-		b.log.Debug("edit spam confirmation", "err", err, "chat", chatID)
+	}); err != nil && !isNotModified(err) {
+		telegramErrorLog(b.log, err).Warn("edit spam confirmation", "chat", chatID, "message_id", msg.MessageID)
 	}
 	return nil
 }
@@ -379,7 +379,7 @@ func (b *Bot) replySpamCancel(ctx *th.Context, query telego.CallbackQuery) error
 		ParseMode:   telego.ModeHTML,
 		ReplyMarkup: origKB,
 	}); err != nil && !isNotModified(err) {
-		b.log.Debug("restore greeting after spam cancel", "err", err, "chat", chatID)
+		telegramErrorLog(b.log, err).Warn("restore greeting after spam cancel", "chat", chatID, "message_id", msg.MessageID)
 	}
 	return nil
 }

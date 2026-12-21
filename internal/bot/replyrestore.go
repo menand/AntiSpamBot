@@ -134,7 +134,7 @@ func (b *Bot) restoredReplyUserDeparted(ctx context.Context, row storage.Pending
 		UserID: row.UserID,
 	})
 	if err != nil {
-		b.log.Debug("restored reply liveness", "err", err,
+		telegramErrorLog(b.log, err).Warn("restored reply liveness",
 			"chat", row.ChatID, "user", row.UserID)
 		return false
 	}

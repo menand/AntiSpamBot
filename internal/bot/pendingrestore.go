@@ -86,7 +86,14 @@ func (b *Bot) restoreCaptchaCheckpoint(ctx context.Context, snapshot storage.Pen
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	cleanup := false
+	defer func() {
+		if cleanup {
+			b.cleanupRestoredCaptcha(snapshot, false, unlock)
+		} else {
+			unlock()
+		}
+	}()
 	row, found, err := b.db.GetPendingCaptcha(ctx, chatID, userID)
 	if err != nil || !found || row != snapshot {
 		return err
@@ -104,7 +111,9 @@ func (b *Bot) restoreCaptchaCheckpoint(ctx context.Context, snapshot storage.Pen
 		return err
 	}
 	if row.Suspended {
-		return b.finishSuspendedCaptcha(ctx, row)
+		err := b.finishSuspendedCaptcha(ctx, row)
+		cleanup = err == nil && (row.MessageID != 0 || row.EphemeralID != 0)
+		return err
 	}
 	if row.Preparing() {
 		return b.restoreCaptchaPreparation(ctx, row)
@@ -143,13 +152,22 @@ func (b *Bot) finishSuspendedCaptcha(ctx context.Context, row storage.PendingRow
 			}
 		}
 	}
-	if err := b.db.FinishSuspendedCaptcha(ctx, row, kind); err != nil {
-		return err
-	}
-	if err := b.deleteBotMessage(ctx, row.ChatID, row.MessageID, row.EphemeralID, row.UserID); err != nil {
-		b.log.Debug("delete suspended captcha message", "err", err, "chat", row.ChatID, "user", row.UserID)
-	}
-	return nil
+	return b.db.FinishSuspendedCaptcha(ctx, row, kind)
+}
+
+// Повторы не расходуют общий бюджет проверки членства. Очередь прав
+// удерживаем до конца удаления, чтобы новый вход не переиспользовал ID.
+func (b *Bot) cleanupRestoredCaptcha(row storage.PendingRow, release bool, unlock func()) {
+	b.goSafe("cleanupRestoredCaptcha", func() {
+		defer unlock()
+		if release {
+			ctx, cancel := detachedMutCtx()
+			defer cancel()
+			b.releaseOnAbort(ctx, row.ChatID, row.UserID)
+		}
+		b.deleteCheckMessage(b.runCtx, row.ChatID, row.UserID, row.MessageID, row.EphemeralID,
+			"delete restored captcha", "suspended", row.Suspended)
+	})
 }
 
 func isCaptchaRestriction(m *telego.ChatMemberRestricted, until int64) bool {

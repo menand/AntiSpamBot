@@ -114,8 +114,8 @@ func (b *Bot) prepareSpamVerdict(ctx context.Context, id, chatID, userID int64) 
 		}
 		if !current {
 			if serviceable && v.BotMsgID > 0 {
-				if err := b.deleteMessage(ctx, chatID, v.BotMsgID); err != nil {
-					b.log.Debug("delete pardoned vote message", "err", err, "id", id)
+				if err := b.deleteMessage(ctx, chatID, v.BotMsgID); err != nil && !isMissingDeleteTarget(err) {
+					telegramErrorLog(b.log, err).Warn("delete pardoned vote message", "id", id, "chat", chatID, "message_id", v.BotMsgID)
 				}
 			}
 			if err := b.db.CancelSpamVerdict(ctx, id); err != nil {
@@ -408,10 +408,10 @@ func (b *Bot) cleanUpAppliedSpamBan(v storage.SpamVote) {
 	b.cancelCaptchaSilent(v.ChatID, v.AuthorID)
 	b.cancelReplyWait(v.ChatID, v.AuthorID)
 	// Приветствие бота для этого юзера revoke не трогает — сносим сами.
-	if msgID, ok, err := b.db.TakeGreetingMsg(b.runCtx, v.ChatID, v.AuthorID); err == nil && ok {
-		if err := b.deleteMessage(b.runCtx, v.ChatID, msgID); err != nil {
-			b.log.Debug("delete greeting of banned user", "err", err, "chat", v.ChatID)
-		}
+	if msgID, ok, err := b.db.TakeGreetingMsg(b.runCtx, v.ChatID, v.AuthorID); err != nil {
+		b.log.Warn("take greeting of banned user", "err", err, "chat", v.ChatID, "user", v.AuthorID)
+	} else if ok {
+		b.cleanupMessage(b.runCtx, v.ChatID, msgID, "delete greeting of banned user")
 	}
 }
 
