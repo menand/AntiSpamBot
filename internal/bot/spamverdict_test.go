@@ -530,3 +530,23 @@ func spamTestFloodWait() *telegoapi.Error {
 		Parameters: &telegoapi.ResponseParameters{RetryAfter: 300},
 	}
 }
+
+func TestGreetingSpamNotice(t *testing.T) {
+	b, _, fc := newFlowBot(t)
+	for i, v := range []storage.SpamVote{
+		{ChatID: testChatID, AuthorID: 42, InitiatorID: 7},
+		{ChatID: testChatID, AuthorID: 42, InitiatorID: 7, TargetMsgID: 123},
+		{ChatID: testChatID, AuthorID: 42},
+	} {
+		b.notifySpamVerdict([]int64{200}, v, true, true, "админ Иван", nil, nil)
+		sent := fc.callBodies("sendMessage")
+		if len(sent) != i+1 {
+			t.Fatalf("got %d notifications, want %d", len(sent), i+1)
+		}
+		for _, part := range []string{"Новичок:", "«Спам» под приветствием", "На момент нажатия кнопки ответ новичка ещё не был засчитан.", "Конкретное сообщение не отмечалось как спам."} {
+			if strings.Contains(string(sent[i]), part) != (i == 0) {
+				t.Fatalf("unexpected notice: %s", sent[i])
+			}
+		}
+	}
+}
