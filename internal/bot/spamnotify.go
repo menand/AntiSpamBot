@@ -138,8 +138,9 @@ func (b *Bot) notifySpamVerdict(targets []int64, v storage.SpamVote, spam, banne
 	}
 
 	var sb strings.Builder
+	greetingSpam := v.TargetMsgID == 0 && v.InitiatorID != 0 && spam
 	switch {
-	case v.TargetMsgID == 0 && v.InitiatorID != 0 && spam:
+	case greetingSpam:
 		sb.WriteString("🚫 Вердикт: <b>решение админа</b>")
 	case v.TargetMsgID == 0 && spam:
 		sb.WriteString("⚖️ Вердикт: <b>спам-профиль</b>")
@@ -161,9 +162,14 @@ func (b *Bot) notifySpamVerdict(targets []int64, v storage.SpamVote, spam, banne
 	default:
 		sb.WriteString(", но забанить не удалось — проверь права бота в чате")
 	}
-	fmt.Fprintf(&sb, "\nЧат: %s\nАвтор: %s\nРешение: %s",
-		b.chatLink(b.runCtx, v.ChatID),
-		mentionWithUsername(infos, v.AuthorID), html.EscapeString(why))
+	fmt.Fprintf(&sb, "\nЧат: %s", b.chatLink(b.runCtx, v.ChatID))
+	author := mentionWithUsername(infos, v.AuthorID)
+	if greetingSpam {
+		fmt.Fprintf(&sb, "\nНовичок: %s\nРешение: %s нажал(а) «Спам» под приветствием.", author, html.EscapeString(why))
+		sb.WriteString("\nНа момент нажатия кнопки ответ новичка ещё не был засчитан. Конкретное сообщение не отмечалось как спам.")
+	} else {
+		fmt.Fprintf(&sb, "\nАвтор: %s\nРешение: %s", author, html.EscapeString(why))
+	}
 	var yes, no []string
 	for _, bl := range ballots {
 		if bl.IsSpam {
