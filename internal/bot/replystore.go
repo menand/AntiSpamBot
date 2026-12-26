@@ -238,6 +238,17 @@ func (s *replyStore) TakeMatch(chatID, userID int64, match func(p *replyPending)
 	return p, true
 }
 
+func (s *replyStore) putBack(p *replyPending) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := chatUser{p.ChatID, p.UserID}
+	if s.items[k] == nil {
+		s.items[k] = p
+	} else {
+		p.Cancel()
+	}
+}
+
 // TakeChat забирает все ожидания чата (бот покинул чат).
 func (s *replyStore) TakeChat(chatID int64) []*replyPending {
 	s.mu.Lock()

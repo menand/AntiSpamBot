@@ -274,15 +274,32 @@ func (b *Bot) refuseAndDelete(ctx *th.Context, message telego.Message, text stri
 	b.cleanupMessage(b.runCtx, message.Chat.ID, message.MessageID, "delete refused mod command")
 }
 
+// Автоматическая мера не должна менять уже действующие ограничения.
+func (b *Bot) muteNonAdmin(chatID, userID int64) (bool, error) {
+	unlock, err := b.rights.lock(b.runCtx, chatID, userID, false)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	if err := b.checkManualMute(b.runCtx, chatID, userID); err != nil {
+		return false, err
+	}
+	member, err := b.api.GetChatMember(b.runCtx, &telego.GetChatMemberParams{ChatID: tu.ID(chatID), UserID: userID})
+	if err != nil || member.MemberStatus() != telego.MemberStatusMember || b.isOwner(userID) {
+		return false, err
+	}
+	err = b.mute(b.runCtx, chatID, userID, time.Minute)
+	return err == nil, err
+}
+
 // punishNonAdmin — не-админ дёрнул админскую команду: минутный мьют + ответ +
 // удаление самой команды (как на успешных админских ветках — служебной команде
 // нечего висеть в чате). Мьют и удаление best-effort: в обычной group рестрикт
 // недоступен, без прав не пройдёт — тогда честно отвечаем без обещания мьюта,
 // которого не было.
 func (b *Bot) punishNonAdmin(ctx *th.Context, message telego.Message) {
-	merr := b.mute(b.runCtx, message.Chat.ID, message.From.ID, time.Minute)
-	muted := merr == nil
-	if !muted {
+	muted, merr := b.muteNonAdmin(message.Chat.ID, message.From.ID)
+	if merr != nil {
 		telegramErrorLog(b.log, merr).Warn("punish mute failed", "chat", message.Chat.ID)
 	}
 	// Сначала ответ (пока якорь-сообщение живо), потом удаление команды.

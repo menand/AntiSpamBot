@@ -49,7 +49,7 @@ func TestSpamVoteSweepAndReconcile(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i := range tc.yesBallots {
-				if _, err := db.UpsertBallot(ctx, testChatID, 7, int64(100+i), true); err != nil {
+				if _, err := db.UpsertBallot(ctx, testChatID, 7, int64(100+i), true, 2*spamVoteTTL); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -226,11 +226,12 @@ func TestBanEverywhereCrossChat(t *testing.T) {
 // кворума (живая проверка админства мимо кэша); автор за себя не голосует
 // даже будучи админом.
 func TestGoldenVoteInstantResolve(t *testing.T) {
+	original := &telego.Message{MessageID: 555, Text: "group-sample"}
 	adminJSON := `{"status":"administrator","user":{"id":9,"is_bot":false,"first_name":"A"}}`
 	voteQuery := func(voter int64, data string) telego.CallbackQuery {
 		return telego.CallbackQuery{
 			ID: "q", From: telego.User{ID: voter, FirstName: "Голосующий"}, Data: data,
-			Message: &telego.Message{MessageID: 7,
+			Message: &telego.Message{MessageID: 7, ReplyToMessage: original,
 				Chat: telego.Chat{ID: testChatID, Type: "supergroup"}},
 		}
 	}
@@ -238,8 +239,8 @@ func TestGoldenVoteInstantResolve(t *testing.T) {
 		t.Helper()
 		if err := db.PutSpamVote(context.Background(), storage.SpamVote{
 			ChatID: testChatID, BotMsgID: 7, TargetMsgID: 555,
-			Fingerprint: "group-sample", SamplePreview: "preview",
-			AuthorID: 42, Prob: 100, CreatedAt: time.Now(),
+			Fingerprint: spamFingerprint(original), SamplePreview: "preview",
+			AuthorID: 43, Prob: 100, CreatedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -260,9 +261,10 @@ func TestGoldenVoteInstantResolve(t *testing.T) {
 			ctx := context.Background()
 			b, db, fc := newFlowBot(t)
 			serviceableChat(t, b, db, testChatID)
-			fc.resp["getChatMember"] = adminJSON
 			if tc.owner {
 				b.cfg.OwnerIDs = map[int64]struct{}{9: {}}
+			} else {
+				fc.respSeq["getChatMember"] = []string{adminJSON, ""}
 			}
 			seedVote(t, db)
 
@@ -272,16 +274,16 @@ func TestGoldenVoteInstantResolve(t *testing.T) {
 			if got := fc.callCount("banChatMember"); got != tc.wantBans {
 				t.Fatalf("banChatMember calls = %d, want %d", got, tc.wantBans)
 			}
-			if banned, err := db.IsSpamBanned(ctx, 42); err != nil || banned != tc.wantSpamBan {
+			if banned, err := db.IsSpamBanned(ctx, 43); err != nil || banned != tc.wantSpamBan {
 				t.Fatalf("IsSpamBanned = %v (err %v), want %v", banned, err, tc.wantSpamBan)
 			}
-			if known, err := db.TrackSpamMessage(ctx, -2, 77, 1, "group-sample"); err != nil || known != tc.owner {
+			if known, err := db.TrackSpamMessage(ctx, -2, 77, 1, spamFingerprint(original)); err != nil || known != tc.owner {
 				t.Fatalf("group vote approval: known=%v err=%v", known, err)
 			}
 			if samples, err := db.DueSpamSamples(ctx, testBotID, 10, time.Now()); err != nil || len(samples) != boolInt(tc.wantSpamBan && !tc.owner) {
 				t.Fatalf("pending samples: %v %v", samples, err)
 			}
-			kinds := statsKinds(t, db, testChatID, 42)
+			kinds := statsKinds(t, db, testChatID, 43)
 			if kinds[storage.EventSpamBan] != boolInt(tc.wantSpamBan) {
 				t.Fatalf("spamban events = %d (%v)", kinds[storage.EventSpamBan], kinds)
 			}
@@ -298,7 +300,7 @@ func TestGoldenVoteInstantResolve(t *testing.T) {
 		fc.resp["getChatMember"] = adminJSON // даже админ-автор бессилен
 		seedVote(t, db)
 
-		if err := b.handleSpamVoteCallback(nil, voteQuery(42, "sv:1")); err != nil {
+		if err := b.handleSpamVoteCallback(nil, voteQuery(43, "sv:1")); err != nil {
 			t.Fatal(err)
 		}
 		if fc.callCount("banChatMember") != 0 {
@@ -319,7 +321,7 @@ func TestSpamVoteMarginResolutionHandlerLevel(t *testing.T) {
 	serviceableChat(t, b, db, testChatID)
 	if err := db.PutSpamVote(ctx, storage.SpamVote{
 		ChatID: testChatID, BotMsgID: 7, TargetMsgID: 555,
-		AuthorID: 42, Prob: 100, CreatedAt: time.Now(),
+		AuthorID: 43, Prob: 100, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -351,10 +353,10 @@ func TestSpamVoteMarginResolutionHandlerLevel(t *testing.T) {
 	if fc.callCount("banChatMember") != 1 {
 		t.Fatal("margin reached → ровно один banRevoke")
 	}
-	if banned, err := db.IsSpamBanned(ctx, 42); err != nil || !banned {
+	if banned, err := db.IsSpamBanned(ctx, 43); err != nil || !banned {
 		t.Fatalf("IsSpamBanned = %v (err %v), want true", banned, err)
 	}
-	if kinds := statsKinds(t, db, testChatID, 42); kinds[storage.EventSpamBan] != 1 {
+	if kinds := statsKinds(t, db, testChatID, 43); kinds[storage.EventSpamBan] != 1 {
 		t.Fatalf("spamban events = %d (%v)", kinds[storage.EventSpamBan], kinds)
 	}
 }
@@ -486,5 +488,79 @@ func TestResolveReportTarget(t *testing.T) {
 				t.Fatalf("got (%d,%v), want (%d,%v)", gotID, ok, tc.wantID, tc.wantOK)
 			}
 		})
+	}
+}
+
+func TestSpamSampleEditedWhileSendingVote(t *testing.T) {
+	b, db, fc := newFlowBot(t)
+	serviceableChat(t, b, db, testChatID)
+	fp := spamFingerprint(&telego.Message{Text: "original"})
+	v := storage.SpamVote{ChatID: testChatID, AuthorID: testUserID, TargetMsgID: 110, Fingerprint: fp, SamplePreview: "snapshot", CreatedAt: time.Now()}
+	fc.resp["sendMessage"] = `{"message_id":120,"chat":{"id":-100100,"type":"supergroup"},"reply_to_message":{"message_id":110,"text":"original"}}`
+	marked := false
+	fc.errWhen = func(method string, _ *telegoapi.RequestData) bool {
+		if method == "sendMessage" && !marked {
+			marked = true
+			if err := db.MarkSpamEdit(b.runCtx, testChatID, 110, spamFingerprint(&telego.Message{Text: "changed"})); err != nil {
+				t.Error(err)
+			}
+		}
+		return false
+	}
+	id, out := b.createSpamPlashka("test", &telego.SendMessageParams{ChatID: telego.ChatID{ID: testChatID}, Text: "vote"}, v)
+	if !marked || out != plashkaSent {
+		t.Fatal("setup failed")
+	}
+	b.cfg.OwnerIDs = map[int64]struct{}{200: {}}
+	err := b.handleSpamVoteCallback(nil, telego.CallbackQuery{ID: "test", From: telego.User{ID: 200}, Message: &telego.Message{MessageID: id, Chat: telego.Chat{ID: testChatID, Type: "supergroup"}, ReplyToMessage: &telego.Message{MessageID: 110, Text: "original"}}, Data: "sv:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fc.callCount("banChatMember") != 1 {
+		t.Fatal("failed local ban")
+	}
+	known, err := db.TrackSpamMessage(b.runCtx, testChatID, 999, 930, fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if known {
+		t.Error("original automatically accepted despite edit before vote")
+	}
+}
+
+func TestExpiredSpamVoteRejectsNewBallots(t *testing.T) {
+	b, db, fc := newFlowBot(t)
+	serviceableChat(t, b, db, testChatID)
+	if err := db.PutSpamVote(b.runCtx, storage.SpamVote{ChatID: testChatID, BotMsgID: 101, AuthorID: testUserID, Prob: 100, CreatedAt: time.Now().Add(-spamVoteTTL - time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	b.cfg.OwnerIDs = map[int64]struct{}{200: {}}
+	err := b.handleSpamVoteCallback(nil, telego.CallbackQuery{ID: "x", From: telego.User{ID: 200}, Data: "sv:1", Message: &telego.Message{MessageID: 101, Chat: telego.Chat{ID: testChatID, Type: "supergroup"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fc.callCount("banChatMember") != 0 {
+		t.Error("expired card caused ban")
+	}
+	if ok, err := db.UpsertBallot(b.runCtx, testChatID, 101, 201, true, spamVoteTTL); err != nil || ok {
+		t.Fatalf("late ballot: %t %v", ok, err)
+	}
+	if _, found, err := db.GetSpamVote(b.runCtx, testChatID, 101); err != nil || !found {
+		t.Fatal("expired vote removed before quorum recovery", err)
+	}
+}
+
+func TestCrossBanChecksAdminBeforeFirstAttempt(t *testing.T) {
+	b, db, fc := newFlowBot(t)
+	for _, chat := range []int64{testChatID, migratedNewID} {
+		serviceableChat(t, b, db, chat)
+	}
+	v := seedConfirmedCrossBan(t, b, testChatID, migratedNewID)
+	fc.resp["getChatMember"] = `{"status":"administrator","user":{"id":7,"first_name":"admin"}}`
+	if _, err := b.banEverywhere(b.runCtx, v); err != nil {
+		t.Fatal(err)
+	}
+	if fc.callCount("banChatMember") > 0 {
+		t.Error("role not checked on first cross-ban")
 	}
 }

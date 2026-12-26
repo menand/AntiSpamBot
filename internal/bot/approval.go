@@ -285,10 +285,13 @@ func (b *Bot) leaveChatAndCleanup(chatID int64, why string, onDone func(error)) 
 		}
 		// Событие my_chat_member(left) тоже вызовет dropChat; здесь чистим
 		// сразу, чтобы строка реестра не пережила выход.
-		b.dropChat(b.runCtx, chatID, why)
+		err = b.dropChat(b.runCtx, chatID, why)
+		if err != nil {
+			b.log.Warn("remove departed chat", "err", err, "chat", chatID)
+		}
 		completed = true
 		if onDone != nil {
-			onDone(nil)
+			onDone(err)
 		}
 	})
 }

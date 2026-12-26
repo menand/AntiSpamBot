@@ -45,8 +45,8 @@ func (d *DB) AcceptSpamVerdict(ctx context.Context, chatID int64, botMsgID int, 
 		return 0, fmt.Errorf("accept verdict: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	vote, err := scanSpamVote(tx.QueryRowContext(ctx,
-		`SELECT `+spamVoteColumns+` FROM spam_votes WHERE chat_id = ? AND bot_msg_id = ?`, chatID, botMsgID))
+	var authorID int64
+	err = tx.QueryRowContext(ctx, `SELECT author_id FROM spam_votes WHERE chat_id = ? AND bot_msg_id = ?`, chatID, botMsgID).Scan(&authorID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -78,13 +78,13 @@ func (d *DB) AcceptSpamVerdict(ctx context.Context, chatID int64, botMsgID int, 
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO spam_verdicts (id, `+spamVoteColumns+`, is_spam, why, ballots, owner_confirmed)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, vote.ChatID, vote.BotMsgID, vote.TargetMsgID, vote.AuthorID, vote.InitiatorID,
-		vote.Prob, vote.CreatedAt.Unix(), vote.Fingerprint, vote.extraIDs, vote.SamplePreview, spam, why, string(payload), ownerConfirmed && spam); err != nil {
+		SELECT ?, `+spamVoteColumns+`, ?, ?, ?, ? AND NOT sample_unverified
+		FROM spam_votes WHERE chat_id = ? AND bot_msg_id = ?`,
+		id, spam, why, string(payload), ownerConfirmed && spam, chatID, botMsgID); err != nil {
 		return 0, fmt.Errorf("save accepted verdict: %w", err)
 	}
 	if spam {
-		if _, err := tx.ExecContext(ctx, rememberSpamDecisionSQL, chatID, vote.AuthorID, id, 0); err != nil {
+		if _, err := tx.ExecContext(ctx, rememberSpamDecisionSQL, chatID, authorID, id, 0); err != nil {
 			return 0, err
 		}
 	}
@@ -152,6 +152,23 @@ func (d *DB) RecordSpamOutcome(ctx context.Context, v SpamVerdict, outcome SpamO
 	}
 	if err != nil {
 		return false, err
+	}
+	if outcome == SpamBanApplied || outcome == SpamUnavailable {
+		r, err := tx.ExecContext(ctx, `DELETE FROM pending_replies WHERE chat_id = ? AND user_id = ? AND spam_verdict_id = ?`, v.ChatID, v.AuthorID, v.ID)
+		if err != nil {
+			return false, err
+		}
+		if outcome == SpamUnavailable {
+			n, err := r.RowsAffected()
+			if err != nil {
+				return false, err
+			}
+			if n > 0 {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO events (chat_id, user_id, kind, at) VALUES (?, ?, ?, ?)`, v.ChatID, v.AuthorID, EventAbort, at.Unix()); err != nil {
+					return false, err
+				}
+			}
+		}
 	}
 	if outcome == SpamBanApplied {
 		if ownerConfirmed {

@@ -119,4 +119,11 @@ func TestBotSpamVoteOnJoin(t *testing.T) {
 			t.Fatalf("wrong suspect in %s", body)
 		}
 	}
+
+	if err := b.handleSpamVoteCallback(nil, telego.CallbackQuery{ID: "vote", From: telego.User{ID: 99}, Message: &telego.Message{MessageID: 555, Chat: telego.Chat{ID: 99, Type: "private"}}, Data: "sv:1:555"}); err != nil {
+		t.Fatal(err)
+	}
+	if bans := fc.callBodies("banChatMember"); len(bans) != 1 || !strings.Contains(bans[0], `"user_id":777`) {
+		t.Fatalf("wrong DM vote target: %v", bans)
+	}
 }

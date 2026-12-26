@@ -7,6 +7,7 @@ AGENTS.md
 .agents/
 .claude/
 .codex/
+graphify-out/
 .opencode/
 .aiforopenide/
 .DS_Store

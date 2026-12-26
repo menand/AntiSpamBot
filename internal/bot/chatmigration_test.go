@@ -49,7 +49,7 @@ func TestMigrationUpdateRetriesAfterRollback(t *testing.T) {
 	failed, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	b.handlePolledUpdate(failed, routes, update)
-	if handled, err := b.db.HandledTelegramUpdates(ctx, b.me.ID); err != nil || handled[update.UpdateID] {
+	if handled, _, err := b.db.HandledTelegramUpdates(ctx, b.me.ID); err != nil || handled[update.UpdateID] {
 		t.Fatalf("failed migration marked handled: %v, err=%v", handled, err)
 	}
 	if !b.chatServiceable(migratedOldID) || b.chatServiceable(migratedNewID) {
@@ -68,7 +68,7 @@ func TestMigrationUpdateRetriesAfterRollback(t *testing.T) {
 	}
 	fc.err["getChatMember"] = &telegoapi.Error{ErrorCode: 429}
 	b.handlePolledUpdate(ctx, routes, update)
-	if handled, err := b.db.HandledTelegramUpdates(ctx, b.me.ID); err != nil || !handled[update.UpdateID] {
+	if handled, _, err := b.db.HandledTelegramUpdates(ctx, b.me.ID); err != nil || !handled[update.UpdateID] {
 		t.Fatalf("committed migration not marked handled: %v, err=%v", handled, err)
 	}
 	if row, exists, err := b.db.GetPendingCaptcha(ctx, migratedNewID, testUserID); err != nil ||

@@ -55,6 +55,8 @@ func TestStaleChatReason(t *testing.T) {
 		{"kicked", &telego.ChatMemberBanned{}, nil, true},
 		{"400 chat not found", nil, &telegoapi.Error{ErrorCode: 400, Description: "Bad Request: chat not found"}, true},
 		{"403 bot kicked", nil, &telegoapi.Error{ErrorCode: 403, Description: "Forbidden: bot was kicked"}, true},
+		{"unknown 400", nil, &telegoapi.Error{ErrorCode: 400, Description: "Bad Request: invalid user"}, false},
+		{"unknown 403", nil, &telegoapi.Error{ErrorCode: 403, Description: "Forbidden"}, false},
 		{"429 flood", nil, &telegoapi.Error{ErrorCode: 429, Description: "Too Many Requests"}, false},
 		{"500 server error", nil, &telegoapi.Error{ErrorCode: 500, Description: "Internal Server Error"}, false},
 		{"network error", nil, errors.New("dial tcp: timeout"), false},

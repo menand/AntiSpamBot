@@ -58,7 +58,9 @@ func (b *Bot) notifySpamSuspicion(message telego.Message, source string, botMsgI
 	if len(message.NewChatMembers) == 1 && message.NewChatMembers[0].IsBot {
 		info := baseInfo + "\nДобавленный бот: " + mentionHTML(message.NewChatMembers[0])
 		for _, ownerID := range targets {
-			b.sendNotificationOne(b.runCtx, ownerID, info, "notify bot spam report", keyboard)
+			if card := b.sendNotificationOne(b.runCtx, ownerID, info, "notify bot spam report", keyboard); card != nil && botMsgID > 0 {
+				b.linkOwnerDMSource(ownerID, card.MessageID, chatID, threadOf(message), message.MessageID, false)
+			}
 		}
 		return
 	}
@@ -70,6 +72,7 @@ func (b *Bot) notifySpamSuspicion(message telego.Message, source string, botMsgI
 	}
 
 	threadID := threadOf(message)
+	original := spamFingerprint(&message)
 	for _, ownerID := range targets {
 		sent, forwardErr := b.api.ForwardMessage(b.runCtx, &telego.ForwardMessageParams{
 			ChatID:     tu.ID(ownerID),
@@ -77,9 +80,18 @@ func (b *Bot) notifySpamSuspicion(message telego.Message, source string, botMsgI
 			MessageID:  message.MessageID,
 		})
 		info := baseInfo
+		var forwarded string
 		if forwardErr == nil && sent != nil {
+			forwarded = spamFingerprint(sent)
 			// Ответ реплаем на форвард = ответ на сообщение нарушителя.
 			b.linkOwnerDMSource(ownerID, sent.MessageID, chatID, threadID, message.MessageID, true)
+		}
+		// Владелец голосует по пересылке, которая могла измениться после отправки плашки.
+		if botMsgID > 0 && forwarded != original {
+			if err := b.db.MarkSpamEdit(b.runCtx, chatID, message.MessageID, forwarded); err != nil {
+				b.log.Warn("mark unverified spam forward", "err", err, "chat", chatID)
+				keyboard = nil
+			}
 		}
 		if authorInfo == "" {
 			ctx, cancel := context.WithTimeout(b.runCtx, 5*time.Second)

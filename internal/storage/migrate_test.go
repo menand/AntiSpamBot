@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -391,6 +392,104 @@ func TestMigrateChat_SameIDNoop(t *testing.T) {
 	}
 }
 
+func TestEphemeralCaptchaFailures(t *testing.T) {
+	synctest.Test(t, testEphemeralCaptchaFailures)
+}
+
+func testEphemeralCaptchaFailures(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "attempts.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const chat, user, migrated = -5, 7, -10005
+	const ttl = 24 * time.Hour
+	if _, err := db.sql.ExecContext(ctx, `ALTER TABLE attempts DROP COLUMN public_captcha_until;
+		INSERT INTO attempts(chat_id, user_id, count, updated_at) VALUES (-5, 7, 2, ?)`, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	check := func(chatID, userID int64, want bool) {
+		t.Helper()
+		if got, err := db.NeedsPublicCaptcha(ctx, chatID, userID); err != nil || got != want {
+			t.Fatalf("public captcha (%d, %d) = %v, want %v, err=%v", chatID, userID, got, want, err)
+		}
+	}
+	if count, err := db.AttemptCount(ctx, chat, user, ttl); err != nil || count != 2 {
+		t.Fatalf("legacy attempts = %d, err=%v", count, err)
+	}
+	check(chat, user, false) // Про видимость старых проверок ничего не известно.
+	fail := func(chatID int64, reason, detail string, ephemeral bool, outcome EventKind) {
+		t.Helper()
+		if reason == ReasonCaptcha {
+			row := PendingRow{ChatID: chatID, UserID: user, MessageID: 11}
+			if ephemeral {
+				row.MessageID, row.EphemeralID = 0, 12
+			}
+			if err := db.PutPending(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p, _, err := db.BeginPunishment(ctx, PendingPunishment{
+			ChatID: chatID, UserID: user, Generation: t.Name(), Reason: reason, Detail: detail,
+		}, 20, ttl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := db.FinishPunishment(ctx, p, outcome); !ok || err != nil {
+			t.Fatalf("finish %s: %v, %v", reason, ok, err)
+		}
+	}
+	fail(chat, ReasonNoReply, "молчание", false, EventKick)
+	fail(chat, ReasonCaptcha, "неверный ответ", true, EventKick)
+	fail(chat, ReasonCaptcha, CaptchaTimeoutDetail, false, EventKick)
+	fail(chat, ReasonCaptcha, CaptchaTimeoutDetail, true, EventAbort)
+	check(chat, user, false)
+	fail(chat, ReasonCaptcha, CaptchaTimeoutDetail, true, EventKick)
+	check(chat, user, true)
+	check(chat, user+1, false)
+	check(migrated, user, false)
+	// После суток счётчик бана сброшен, но публичная капча ещё нужна.
+	time.Sleep(29*ttl + time.Hour)
+	if err := db.SweepAttempts(ctx, ttl); err != nil {
+		t.Fatal(err)
+	}
+	check(chat, user, true)
+	if count, err := db.AttemptCount(ctx, chat, user, ttl); err != nil || count != 0 {
+		t.Fatalf("old failures counted towards ban: %d, %v", count, err)
+	}
+	if _, err := db.IncrementAttempt(ctx, migrated, user, ttl); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MigrateChat(ctx, chat, migrated); err != nil {
+		t.Fatal(err)
+	}
+	check(chat, user, false)
+	check(migrated, user, true)
+	if count, err := db.AttemptCount(ctx, migrated, user, ttl); err != nil || count != 1 {
+		t.Fatalf("migration revived old attempts: %d, %v", count, err)
+	}
+	fail(migrated, ReasonCaptcha, CaptchaTimeoutDetail, false, EventKick)
+	time.Sleep(23*time.Hour - time.Second)
+	check(migrated, user, true)
+	time.Sleep(time.Second)
+	check(migrated, user, false)
+	if err := db.SweepAttempts(ctx, ttl); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := db.AttemptCount(ctx, migrated, user, ttl); err != nil || count != 2 {
+		t.Fatalf("public expiry reset a fresh ban counter: %d, %v", count, err)
+	}
+}
+
 func TestAdmissionBanPendingMigration(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "admission.db")
@@ -448,6 +547,12 @@ func TestSpamDecisionOrderSurvivesChatMigration(t *testing.T) {
 	}
 	if current, err := db.SpamBanStillCurrent(ctx, migrated, user, verdict); err != nil || current {
 		t.Fatalf("migrated pardon lost its order: %t / %v", current, err)
+	}
+	if err := db.RememberNativeBan(ctx, migrated, user, time.Now().Add(-time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if newer, err := db.NewerSpamDecision(ctx, migrated, user, pardon.PardonID); err != nil || newer {
+		t.Fatalf("old ban replay superseded the migrated pardon: %t / %v", newer, err)
 	}
 	next, err := db.BeginDirectSpamDecision(ctx, SpamVote{ChatID: migrated, AuthorID: user}, "test", "test", false)
 	if err != nil || next <= pardon.PardonID {
@@ -662,10 +767,19 @@ func TestSpamFanoutRecoversLegacyOutcomeAndMigratesTargets(t *testing.T) {
 	}
 	// Match the schema before cross-ban progress was introduced.
 	for _, q := range []string{
+		"ALTER TABLE handled_telegram_updates DROP COLUMN departed_chat_id",
+		"ALTER TABLE handled_telegram_updates DROP COLUMN pending_rejoin",
+		"ALTER TABLE pending_punishments DROP COLUMN retry_not_before",
+		"ALTER TABLE chat_spam_decisions DROP COLUMN pardon_at",
 		"DROP TABLE spam_verdict_targets",
 		"DROP TABLE confirmed_spam",
 		"DROP TABLE spam_sample_cards",
 		"DROP TABLE pending_spam_samples",
+		"ALTER TABLE spam_votes DROP COLUMN sample_unverified",
+		"ALTER TABLE pending_replies DROP COLUMN spam_verdict_id",
+		"ALTER TABLE pending_admissions DROP COLUMN requester_id",
+		"ALTER TABLE pending_admissions DROP COLUMN retry_not_before",
+		"DROP TABLE full_unban_targets",
 		"ALTER TABLE spam_votes DROP COLUMN sample_preview",
 		"ALTER TABLE spam_verdicts DROP COLUMN sample_preview",
 		"ALTER TABLE spam_verdicts DROP COLUMN owner_confirmed",

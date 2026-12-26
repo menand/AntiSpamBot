@@ -101,7 +101,7 @@ func (b *Bot) handleUnmodCommand(ctx *th.Context, message telego.Message, action
 			return nil
 		}
 		b.cleanupMessage(b.runCtx, chatID, message.MessageID, "delete unmod command")
-		var full fullUnbanRequest
+		full := fullUnbanRequest{requesterID: message.From.ID}
 		text, err := b.execUnmod(action, chatID, targetID, &full)
 		if err != nil {
 			b.log.Warn("unmod action failed", "err", err,
@@ -119,7 +119,7 @@ func (b *Bot) handleUnmodCommand(ctx *th.Context, message telego.Message, action
 		}
 		b.sendHTML(chatID, threadOf(message), b.modReceiver(chatID, message), text)
 		if action == "f" {
-			b.startFullUnbanFanout(targetID, message.From.ID, full)
+			b.startFullUnbanFanout(full)
 		}
 		return nil
 	}
@@ -211,6 +211,9 @@ func (b *Bot) execUnmod(action string, chatID, targetID int64, full *fullUnbanRe
 		defer cancel()
 		return b.execFullUnban(ctx, chatID, targetID, true, full)
 	}
+	if action != "m" {
+		return "", fmt.Errorf("unknown unmod action %q", action)
+	}
 	unlock, err := b.rights.lock(b.runCtx, chatID, targetID, false)
 	if err != nil {
 		return "", err
@@ -222,86 +225,80 @@ func (b *Bot) execUnmod(action string, chatID, targetID int64, full *fullUnbanRe
 	}
 	mention := b.mentionFor(targetID)
 
-	// Та же дисциплина, что у /kick|/ban (cleanupTargetTraces): восстанав-
-	// ливающая команда гасит активные проверки цели — иначе таймаут капчи
-	// кикнул бы только что размученного/доверенного юзера, а reply-wait дал
-	// бы фантомный noreply поверх решения админа.
+	// До подтверждения Telegram оставляем проверку и её таймер активными.
+	if err := b.release(b.runCtx, chatID, targetID); err != nil {
+		return "", err
+	}
 	captchaLive := b.cancelCaptchaSilent(chatID, targetID)
 	replyLive := b.cancelReplyWait(chatID, targetID)
-	if captchaLive {
-		// Гашение капчи само по себе капча-мьют НЕ снимает — без release
-		// юзер, сидевший за пристом, остался бы замьюченным навсегда
-		// (доверенность и unban рестрикт не трогают). Release идемпотентен:
-		// ветка «m» ниже при необходимости отпустит права ещё раз.
-		if err := b.release(b.runCtx, chatID, targetID); err != nil {
-			b.log.Warn("unmod: release captcha mute", "err", err, "chat", chatID, "target", targetID)
-		}
-	}
-	// Закрывающий pass — только если сняли именно живую проверку (иначе
-	// join без терминального события навсегда остался бы в «В процессе»):
-	// пройти проверку юзер уже не может — прецедент /mute и
-	// migrateChatState. Капча и reply-wait одновременно активны не
-	// бывают, pass пишется максимум один.
 	if captchaLive || replyLive {
 		if err := b.db.RecordEvent(b.runCtx, chatID, targetID, storage.EventPass, time.Now(), ""); err != nil {
 			b.log.Warn("record pass event (unmod)", "err", err)
 		}
 	}
-	switch action {
-	case "m":
-		// Снятие мьюта = вернуть дефолтные права чата — ровно то, что release
-		// делает после пройденной капчи.
-		if err := b.release(b.runCtx, chatID, targetID); err != nil {
-			return "", err
-		}
-		// Карантин снимаем строкой/зеркалом (release выше уже вернул
-		// дефолтные права — серверный release карантина не нужен): иначе
-		// пережившая мьют строка после размьюта воскресила бы текстовый
-		// рестрикт до его until_date из ниоткуда.
-		b.dropQuarantineState(chatID, targetID)
-		return "🔊 " + mention + " снова может писать.", nil
+	b.dropQuarantineState(chatID, targetID)
+	return "🔊 " + mention + " снова может писать.", nil
+}
 
-	}
-	return "", fmt.Errorf("unknown unmod action %q", action)
+type fullUnbanRequest struct {
+	requesterID, pardonID int64
+	hasTargets            bool
 }
 
 const fullUnbanAnnouncement = "\nПроверю остальные чаты и отправлю результат в ЛС."
 
-type fullUnbanRequest struct {
-	chats    []storage.ChatInfo
-	pardonID int64
-	listErr  error
-}
-
-func (b *Bot) startFullUnbanFanout(userID, requesterID int64, full fullUnbanRequest) {
+func (b *Bot) startFullUnbanFanout(full fullUnbanRequest) {
 	b.goSafe("fullunbanFanout", func() {
-		b.fullUnbanEverywhere(userID, requesterID, full)
+		if !full.hasTargets {
+			b.sendFullUnbanResult(full.requesterID, "Других чатов, где работает бот, нет.")
+			return
+		}
+		b.resumeFullUnbans(b.runCtx)
 	})
 }
 
-func (b *Bot) fullUnbanEverywhere(userID, requesterID int64, full fullUnbanRequest) {
-	if full.listErr != nil {
-		b.log.Warn("fullunban: list chats", "err", full.listErr)
-		b.sendFullUnbanResult(requesterID, "Не удалось получить список чатов.")
+func (b *Bot) resumeFullUnbans(ctx context.Context) {
+	if b.waitForPoll(ctx) != nil {
 		return
 	}
-	chats := full.chats
-	results := make([]string, len(chats))
-	for i, chat := range chats {
-		results[i] = b.fullUnbanChat(chat.ChatID, userID, full.pardonID)
-	}
-	if requesterID <= 0 {
+	// Немедленный запуск и восстановление читают одну очередь.
+	b.fullUnbanMu.Lock()
+	defer b.fullUnbanMu.Unlock()
+	targets, err := b.db.DueFullUnbanTargets(ctx, time.Now())
+	if err != nil {
+		b.log.Warn("load full unbans", "err", err)
 		return
 	}
 	var lines []string
-	for i, chat := range chats {
-		chat.Title = truncateLabel(titleOrID(chat), 60)
-		lines = append(lines, chatLinkHTML(chat)+" — "+results[i])
+	for i, target := range targets {
+		if ctx.Err() != nil {
+			return
+		}
+		text, err := b.execFullUnban(ctx, target.ChatID, target.UserID, false, &fullUnbanRequest{pardonID: target.PardonID})
+		if err != nil {
+			b.log.Warn("fullunban: cross-chat unban", "err", err, "chat", target.ChatID, "user", target.UserID)
+		}
+		if until, limited := spamBanRetryAt(err); limited {
+			if err := b.db.DeferFullUnbanTarget(ctx, target, until); err != nil {
+				b.log.Warn("defer full unban target", "err", err, "chat", target.ChatID)
+			}
+		} else if err == nil || definitiveTelegramRejection(err) {
+			if err := b.db.FinishFullUnbanTarget(ctx, target); err != nil {
+				b.log.Warn("finish full unban target", "err", err, "chat", target.ChatID)
+			}
+		}
+		target.Title = truncateLabel(titleOrID(target.ChatInfo), 60)
+		lines = append(lines, chatLinkHTML(target.ChatInfo)+" — "+text)
+		if i+1 == len(targets) || targets[i+1].PardonID != target.PardonID {
+			if b.isOwner(target.RequesterID) {
+				b.reportFullUnban(target.UserID, target.RequesterID, lines)
+			}
+			lines = nil
+		}
 	}
-	if len(lines) == 0 {
-		b.sendFullUnbanResult(requesterID, "Других чатов, где работает бот, нет.")
-		return
-	}
+}
+
+func (b *Bot) reportFullUnban(userID, requesterID int64, lines []string) {
 	header := "🌍 <b>Результаты полного разбана — " + b.mentionFor(userID) + "</b>\n"
 	var body strings.Builder
 	body.WriteString(header)
@@ -321,14 +318,6 @@ func (b *Bot) fullUnbanEverywhere(userID, requesterID int64, full fullUnbanReque
 	b.sendFullUnbanResult(requesterID, body.String())
 }
 
-func (b *Bot) fullUnbanChat(chatID, userID, pardonID int64) string {
-	text, err := b.execFullUnban(b.runCtx, chatID, userID, false, &fullUnbanRequest{pardonID: pardonID})
-	if err != nil {
-		b.log.Warn("fullunban: cross-chat unban", "err", err, "chat", chatID, "user", userID)
-	}
-	return text
-}
-
 func (b *Bot) execFullUnban(ctx context.Context, chatID, userID int64, origin bool, full *fullUnbanRequest) (string, error) {
 	unlock, err := b.rights.lock(ctx, chatID, userID, false)
 	if err != nil {
@@ -340,6 +329,9 @@ func (b *Bot) execFullUnban(ctx context.Context, chatID, userID int64, origin bo
 		return "не удалось проверить доступ к чату", err
 	}
 	if !allowed {
+		if !origin {
+			return "чат больше не обслуживается", nil
+		}
 		return "чат больше не обслуживается", fmt.Errorf("chat %d no longer serviceable", chatID)
 	}
 	if err := b.checkManualMute(ctx, chatID, userID); err != nil {
@@ -350,9 +342,13 @@ func (b *Bot) execFullUnban(ctx context.Context, chatID, userID int64, origin bo
 	var otherChats []int64
 	if origin {
 		action = storage.AdmissionUnban
-		full.chats, full.listErr = b.serviceableGroupChatsExcept(chatID)
-		otherChats = make([]int64, len(full.chats))
-		for i, chat := range full.chats {
+		chats, err := b.serviceableGroupChatsExcept(chatID)
+		if err != nil {
+			return "Не удалось получить список чатов. Повтори команду.", err
+		}
+		full.hasTargets = len(chats) > 0
+		otherChats = make([]int64, len(chats))
+		for i, chat := range chats {
 			otherChats[i] = chat.ChatID
 		}
 		wasSpamBanned, err = b.db.IsSpamBanned(ctx, userID)
@@ -366,7 +362,7 @@ func (b *Bot) execFullUnban(ctx context.Context, chatID, userID int64, origin bo
 				return "не удалось сверить спам-вердикты", err
 			}
 			if newer {
-				return "действует более свежий спам-вердикт", nil
+				return "действует более свежий бан", nil
 			}
 		}
 		// В чужом чате обычная проверка входа остаётся активной.
@@ -380,7 +376,7 @@ func (b *Bot) execFullUnban(ctx context.Context, chatID, userID int64, origin bo
 				return "не удалось проверить текущий допуск", err
 			}
 			if !found || row.Action != action {
-				if err := b.unban(ctx, chatID, userID); err != nil {
+				if err := b.unban(ctx, chatID, userID, isFloodWait); err != nil {
 					return "разбан не подтверждён", err
 				}
 				if err := b.db.ResetAttempts(ctx, chatID, userID); err != nil {
@@ -390,12 +386,9 @@ func (b *Bot) execFullUnban(ctx context.Context, chatID, userID int64, origin bo
 			}
 		}
 	}
-	row, err := b.prepareManualAdmission(ctx, action, chatID, userID, full.pardonID, otherChats)
+	row, err := b.prepareManualAdmission(ctx, action, chatID, userID, full.pardonID, full.requesterID, otherChats)
 	if err != nil {
 		return "не удалось сохранить решение о разбане", err
-	}
-	if origin {
-		full.pardonID = row.PardonID
 	}
 	confirmed, err := b.applyManualAdmission(ctx, row)
 	if !confirmed {
@@ -489,7 +482,7 @@ func (b *Bot) handleModChoiceCallback(ctx *th.Context, query telego.CallbackQuer
 		return nil
 	}
 
-	var full fullUnbanRequest
+	full := fullUnbanRequest{requesterID: query.From.ID}
 	text, err := b.execUnmod(action, chatID, targetID, &full)
 	if err != nil {
 		b.log.Warn("unmod choice failed", "err", err,
@@ -518,7 +511,7 @@ func (b *Bot) handleModChoiceCallback(ctx *th.Context, query telego.CallbackQuer
 		b.log.Warn("edit unmod list result", "err", err, "chat", chatID)
 	}
 	if action == "f" {
-		b.startFullUnbanFanout(targetID, query.From.ID, full)
+		b.startFullUnbanFanout(full)
 	}
 
 	return nil

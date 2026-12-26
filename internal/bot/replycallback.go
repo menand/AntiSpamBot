@@ -170,7 +170,7 @@ func (b *Bot) replySpamFirstClick(ctx *th.Context, query telego.CallbackQuery) e
 }
 
 // replySpamConfirm — подтверждение «Да, это спам»: бан юзера во всех чатах.
-// Ожидание снимает executeSpamBan только после подтверждённого бана.
+// Сохраняем ожидание для возврата при окончательном отказе Telegram.
 func (b *Bot) replySpamConfirm(ctx *th.Context, query telego.CallbackQuery) error {
 	targetUserID, err := strconv.ParseInt(strings.TrimPrefix(query.Data, "rpspamc:"), 10, 64)
 	if err != nil {
@@ -195,7 +195,7 @@ func (b *Bot) replySpamConfirm(ctx *th.Context, query telego.CallbackQuery) erro
 		return nil
 	}
 
-	// Stale-guard: Get (без изъятия) — pending НЕ берём до executeSpamBan.
+	// Первичная проверка до запроса роли. После очереди сверяем карточку ещё раз.
 	msg := query.Message.Message()
 	greetingMsgID := 0
 	if msg != nil {
@@ -264,18 +264,13 @@ func (b *Bot) replySpamConfirm(ctx *th.Context, query telego.CallbackQuery) erro
 		return nil
 	}
 
-	if b.replies.MatchGreeting(chatID, targetUserID, greetingMsgID) != p {
-		if _, err := b.db.TakeSpamVote(b.runCtx, chatID, v.BotMsgID); err != nil {
-			b.log.Warn("reply-spam: release stale claim", "err", err, "chat", chatID)
-		}
-		_ = b.api.AnswerCallbackQuery(ctx,
-			tu.CallbackQuery(query.ID).WithText("Это сообщение устарело. Используй последнее сообщение бота.").WithShowAlert())
-		return nil
-	}
-
-	banned, verdictID := b.executeSpamBan(v, reason, why)
+	banned, verdictID, stale := b.banFromGreeting(v, reason, why, p, greetingMsgID)
 	if _, err := b.db.TakeSpamVote(b.runCtx, chatID, v.BotMsgID); err != nil {
 		b.log.Warn("reply-spam: release claim", "err", err, "chat", chatID)
+	}
+	if stale {
+		_ = b.api.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText("Это сообщение устарело. Используй последнее сообщение бота.").WithShowAlert())
+		return nil
 	}
 
 	if banned {
@@ -298,7 +293,7 @@ func (b *Bot) replySpamConfirm(ctx *th.Context, query telego.CallbackQuery) erro
 	}
 	text := "🚫 " + b.mentionFor(targetUserID) + " забанен за спам. Сообщения удалены.\nКто подтвердил спам: " + b.mentionFor(query.From.ID)
 	if !banned && verdictID != 0 {
-		text = "🚫 Решение принято. Telegram ограничил частоту запросов, бот повторит бан позже."
+		text = "🚫 Решение принято. Бот проверит результат и при необходимости повторит бан позже."
 	} else if !banned {
 		text = "🚫 Забанить не удалось. Проверь права бота и повтори попытку."
 	}
@@ -382,4 +377,35 @@ func (b *Bot) replySpamCancel(ctx *th.Context, query telego.CallbackQuery) error
 		telegramErrorLog(b.log, err).Warn("restore greeting after spam cancel", "chat", chatID, "message_id", msg.MessageID)
 	}
 	return nil
+}
+
+func (b *Bot) banFromGreeting(v storage.SpamVote, reason, why string, expected *replyPending, greetingID int) (banned bool, verdictID int64, stale bool) {
+	unlock, err := b.rights.lock(b.runCtx, v.ChatID, v.AuthorID, false)
+	if err != nil {
+		return false, 0, false
+	}
+	defer unlock()
+	var id int64
+	p, ok := b.replies.TakeMatch(v.ChatID, v.AuthorID, func(live *replyPending) bool {
+		if live != expected || !live.matchesGreeting(greetingID) {
+			return false
+		}
+		id, err = b.db.BeginReplySpamDecision(b.runCtx, v, why, reason, greetingID)
+		return err == nil && id > 0
+	})
+	if err != nil {
+		b.log.Warn("save greeting spam verdict", "err", err, "chat", v.ChatID)
+		return false, 0, false
+	}
+	if !ok {
+		return false, 0, true
+	}
+	banned, verdictID = b.applyDirectSpamBan(v, reason, why, id)
+	if !banned && verdictID == 0 {
+		// Таймер этой стадии ещё ждёт ту же очередь прав.
+		b.replies.putBack(p)
+	} else {
+		p.Cancel()
+	}
+	return banned, verdictID, false
 }

@@ -97,7 +97,7 @@ func TestSpamVoteRecoveryWaitsForReadableMargin(t *testing.T) {
 				t.Fatal(err)
 			}
 			for voter := int64(501); voter < 504; voter++ {
-				if _, err := b.db.UpsertBallot(ctx, testChatID, msg, voter, true); err != nil {
+				if _, err := b.db.UpsertBallot(ctx, testChatID, msg, voter, true, 2*spamVoteTTL); err != nil {
 					t.Fatal(err)
 				}
 			}

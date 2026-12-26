@@ -1,6 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"flag"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -112,5 +117,35 @@ func TestFromArchiveAndFromHotMapping(t *testing.T) {
 	plain := fromEntry(archive.FromStored(storage.StoredMessage{TS: when}), "hot")
 	if plain.ReplyAuthor != "" || plain.ReplyText != "" || plain.ReplyMsgID != nil {
 		t.Fatalf("nil reply deref: %+v", plain)
+	}
+}
+
+func TestExportFailsOnFinalFlush(t *testing.T) {
+	if path := os.Getenv("MSGTOOL_TEST_DB"); path != "" {
+		flag.CommandLine = flag.NewFlagSet("msgtool", flag.ExitOnError)
+		os.Args = []string{"msgtool", "-db", path, "-archive", filepath.Dir(path)}
+		main()
+		return
+	}
+	path := filepath.Join(t.TempDir(), "history.db")
+	db, err := storage.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck
+	if err := db.AppendMessages(t.Context(), []storage.StoredMessage{{ChatID: -1, UserID: 1, TGMsgID: 1, Kind: "text", Text: "test", TS: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	readOnly, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readOnly.Close() //nolint:errcheck
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestExportFailsOnFinalFlush$")
+	cmd.Env = append(os.Environ(), "MSGTOOL_TEST_DB="+path)
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = readOnly, &stderr
+	if err := cmd.Run(); err == nil || !bytes.Contains(stderr.Bytes(), []byte("flush stdout")) {
+		t.Fatalf("expected flush failure, got %v %s", err, stderr.String())
 	}
 }

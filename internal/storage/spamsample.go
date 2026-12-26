@@ -122,13 +122,19 @@ func (d *DB) DecideSpamSample(ctx context.Context, id, chatID, botID int64, sour
 	return cards, tx.Commit()
 }
 
+func (d *DB) FuzzySpamState(ctx context.Context, chatID int64) (enabled bool, version int64, err error) {
+	err = d.sql.QueryRowContext(ctx, `SELECT
+    COALESCE((SELECT fuzzy_spam_enabled FROM chat_settings WHERE chat_id = ?), 1),
+    COALESCE((SELECT value FROM bot_meta WHERE key='fuzzy_spam_version'),0)`, chatID).Scan(&enabled, &version)
+	return
+}
+
 // FuzzySpamSamples возвращает только оригиналы. Старые превью могут быть обрезаны.
 // Закрываем rows до сравнения, чтобы не держать единственное соединение БД.
-func (d *DB) FuzzySpamSamples(ctx context.Context, chatID int64) (map[string]string, error) {
+func (d *DB) FuzzySpamSamples(ctx context.Context) (map[string]string, error) {
 	rows, err := d.sql.QueryContext(ctx, `SELECT fingerprint, json_extract(message_json, '$.Original')
 		FROM confirmed_spam
-		WHERE COALESCE((SELECT fuzzy_spam_enabled FROM chat_settings WHERE chat_id = ?), 1) = 1
-		AND json_valid(message_json)`, chatID)
+		WHERE json_valid(message_json)`)
 	if err != nil {
 		return nil, err
 	}

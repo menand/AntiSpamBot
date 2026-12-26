@@ -42,7 +42,7 @@ func (d *DB) MigrateChat(ctx context.Context, oldID, newID int64) error {
 
 	// До объединения истории триггер закроет вход именно в старой группе.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO events (chat_id, user_id, kind, at)
-		SELECT chat_id, user_id, ?, ? FROM pending_replies WHERE chat_id = ?`,
+		SELECT chat_id, user_id, ?, ? FROM pending_replies WHERE chat_id = ? AND spam_verdict_id IS NULL`,
 		EventPass, time.Now().Unix(), oldID); err != nil {
 		return fmt.Errorf("finish migrated reply waits: %w", err)
 	}
@@ -222,7 +222,13 @@ func (d *DB) MigrateChat(ctx context.Context, oldID, newID int64) error {
 		`DELETE FROM pending_captchas WHERE chat_id = ?`, oldID); err != nil {
 		return fmt.Errorf("drop old pending_captchas: %w", err)
 	}
-	// Допуск привязан к участнику; клавиатура и топик старого чата устарели.
+	if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE full_unban_targets SET chat_id = ? WHERE chat_id = ?`, newID, oldID); err != nil {
+		return fmt.Errorf("move full unban targets: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM full_unban_targets WHERE chat_id = ?`, oldID); err != nil {
+		return fmt.Errorf("drop old full unban targets: %w", err)
+	}
+	// Допуск привязан к участнику. Клавиатура и топик старого чата устарели.
 	if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE pending_admissions
 		SET chat_id = ?, message_id = 0, ephemeral_msg_id = 0, thread_id = 0 WHERE chat_id = ?`, newID, oldID); err != nil {
 		return fmt.Errorf("move pending admissions: %w", err)
@@ -287,24 +293,27 @@ func (d *DB) MigrateChat(ctx context.Context, oldID, newID int64) error {
 		return fmt.Errorf("drop migrated spam verdict targets: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO chat_spam_decisions (chat_id, user_id, verdict_id, pardon_id)
-		SELECT ?, user_id, verdict_id, pardon_id FROM chat_spam_decisions WHERE chat_id = ?
+		INSERT INTO chat_spam_decisions (chat_id, user_id, verdict_id, pardon_id, pardon_at)
+		SELECT ?, user_id, verdict_id, pardon_id, pardon_at FROM chat_spam_decisions WHERE chat_id = ?
 		ON CONFLICT(chat_id, user_id) DO UPDATE SET verdict_id = max(verdict_id, excluded.verdict_id),
-			pardon_id = max(pardon_id, excluded.pardon_id)`, newID, oldID); err != nil {
+			pardon_id = max(pardon_id, excluded.pardon_id), pardon_at = max(pardon_at, excluded.pardon_at)`, newID, oldID); err != nil {
 		return fmt.Errorf("migrate spam decisions: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_spam_decisions WHERE chat_id = ?`, oldID); err != nil {
 		return fmt.Errorf("drop migrated spam decisions: %w", err)
 	}
 
-	// attempts — PK (chat_id, user_id). Берём max count + самое позднее время обновления.
+	// Долгий срок публичной капчи не должен возвращать просроченные попытки бана.
+	cutoff := time.Now().Add(-BanAttemptsTTL).Unix()
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO attempts (chat_id, user_id, count, updated_at)
-		SELECT ?, user_id, count, updated_at FROM attempts WHERE chat_id = ?
+		INSERT INTO attempts (chat_id, user_id, count, updated_at, public_captcha_until)
+		SELECT ?, user_id, count, updated_at, public_captcha_until FROM attempts WHERE chat_id = ?
 		ON CONFLICT(chat_id, user_id) DO UPDATE SET
-			count = max(attempts.count, excluded.count),
+			count = max(CASE WHEN attempts.updated_at >= ? THEN attempts.count ELSE 0 END,
+				CASE WHEN excluded.updated_at >= ? THEN excluded.count ELSE 0 END),
+			public_captcha_until = max(attempts.public_captcha_until, excluded.public_captcha_until),
 			updated_at = max(attempts.updated_at, excluded.updated_at)
-	`, newID, oldID); err != nil {
+	`, newID, oldID, cutoff, cutoff); err != nil {
 		return fmt.Errorf("migrate attempts: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,

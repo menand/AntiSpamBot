@@ -18,11 +18,16 @@ func (b *Bot) serviceableGroupChatsExcept(originChatID int64) ([]storage.ChatInf
 	}
 	out := make([]storage.ChatInfo, 0, len(chats))
 	for _, c := range chats {
-		if c.ChatID == originChatID || (c.Type != "group" && c.Type != "supergroup") ||
-			!b.chatServiceable(c.ChatID) {
+		if c.ChatID == originChatID || (c.Type != "group" && c.Type != "supergroup") {
 			continue
 		}
-		out = append(out, c)
+		allowed, err := b.chatServiceableChecked(b.runCtx, c.ChatID)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
+			out = append(out, c)
+		}
 	}
 	return out, nil
 }
@@ -100,28 +105,30 @@ func (b *Bot) reconcileCrossBan(ctx context.Context, v storage.SpamVerdict, chat
 	if err != nil {
 		return err
 	}
-	if !current || trusted {
+	if !current || trusted || b.isOwner(userID) {
 		return b.db.FinishCrossBan(ctx, v, chatID, storage.CrossBanSkipped)
 	}
 	if time.Now().UnixMilli() < target.RetryNotBefore {
 		return nil
 	}
 
-	applied := false
-	if target.Status == storage.CrossBanStarted {
-		var protected bool
-		applied, protected, err = b.spamBanMemberState(ctx, chatID, userID)
-		if err != nil {
-			if retryAt, ok := spamBanRetryAt(err); ok {
-				return b.db.DeferCrossBan(ctx, v.ID, chatID, retryAt)
-			}
-			return err
+	applied, protected, err := b.spamBanMemberState(ctx, chatID, userID)
+	if err != nil {
+		if retryAt, ok := spamBanRetryAt(err); ok {
+			return b.db.DeferCrossBan(ctx, v.ID, chatID, retryAt)
 		}
-		if protected {
+		if definitiveTelegramRejection(err) {
 			return b.db.FinishCrossBan(ctx, v, chatID, storage.CrossBanSkipped)
 		}
-	} else if started, err := b.db.StartCrossBan(ctx, v.ID, chatID); err != nil || !started {
 		return err
+	}
+	if protected || (applied && target.Status == storage.CrossBanPending) {
+		return b.db.FinishCrossBan(ctx, v, chatID, storage.CrossBanSkipped)
+	}
+	if target.Status == storage.CrossBanPending {
+		if started, err := b.db.StartCrossBan(ctx, v.ID, chatID); err != nil || !started {
+			return err
+		}
 	}
 	if !applied {
 		if err := b.banRevokeWith(ctx, chatID, userID, []time.Duration{0}, nil); err != nil {

@@ -107,7 +107,7 @@ func (b *Bot) handleExtendedStatsCallback(ctx *th.Context, query telego.Callback
 		if err != nil {
 			b.log.Warn("ext stats: passed users", "err", err, "chat", chatID)
 		}
-		if total, err = b.db.CountPassedUsers(b.runCtx, chatID, from, until); err != nil {
+		if total, err = b.db.CountEventUsers(b.runCtx, chatID, from, until, storage.EventPass); err != nil {
 			b.log.Warn("ext stats: count passed users", "err", err, "chat", chatID)
 		}
 		header = "👥 <b>Новые участники</b>"

@@ -77,9 +77,22 @@ const (
 // RecordEvent пишет событие; reason — причина для kick/ban/spamban (см.
 // Reason*-константы), пустая строка для join/pass хранится как NULL.
 func (d *DB) RecordEvent(ctx context.Context, chatID, userID int64, kind EventKind, at time.Time, reason string) error {
-	_, err := d.sql.ExecContext(ctx,
-		`INSERT INTO events (chat_id, user_id, kind, at, reason) VALUES (?, ?, ?, ?, ?)`,
-		chatID, userID, string(kind), at.Unix(), nullableString(reason))
+	const insert = `INSERT INTO events (chat_id, user_id, kind, at, reason) VALUES (?, ?, ?, ?, ?)`
+	if kind == EventBan {
+		tx, err := d.sql.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback() //nolint:errcheck
+		if err := rememberLocalBan(ctx, tx, chatID, userID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, insert, chatID, userID, kind, at.Unix(), nullableString(reason)); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	_, err := d.sql.ExecContext(ctx, insert, chatID, userID, string(kind), at.Unix(), nullableString(reason))
 	if err != nil {
 		return fmt.Errorf("record event: %w", err)
 	}
@@ -118,6 +131,12 @@ func (d *DB) MemberJoinedAt(ctx context.Context, chatID, userID int64) (time.Tim
 // IncMessage увеличивает дневной счётчик для данной классификации.
 // День режется по StatsLocation (см. DayOf).
 func (d *DB) IncMessage(ctx context.Context, chatID int64, when time.Time, newcomer bool) error {
+	return incMessage(ctx, d.sql, chatID, when, newcomer)
+}
+
+func incMessage(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, chatID int64, when time.Time, newcomer bool) error {
 	day := DayOf(when)
 	var newInc, oldInc int
 	if newcomer {
@@ -125,7 +144,7 @@ func (d *DB) IncMessage(ctx context.Context, chatID int64, when time.Time, newco
 	} else {
 		oldInc = 1
 	}
-	_, err := d.sql.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO message_counts (chat_id, day, newcomer_count, oldtimer_count)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(chat_id, day) DO UPDATE SET

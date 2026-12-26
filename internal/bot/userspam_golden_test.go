@@ -178,7 +178,7 @@ func TestFullunbanSweepsChatsAndBase(t *testing.T) {
 		t.Fatalf("attempts in origin chat must be reset (n=%d err=%v)", n, err)
 	}
 
-	b.startFullUnbanFanout(555, 7, full)
+	b.startFullUnbanFanout(full)
 
 	// Fanout асинхронный: поллим само DB-условие (attempts второго чата
 	// сброшены) — счётчик unban-вызовов инкрементится до коммита ResetAttempts,

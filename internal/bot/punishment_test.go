@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -94,6 +95,46 @@ func TestKickRecoveryKeepsAttemptAndBanOwnership(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDeferredEphemeralCaptchaOutcomeSurvivesRestart(t *testing.T) {
+	for _, timeout := range []bool{false, true} {
+		t.Run(fmt.Sprintf("timeout=%t", timeout), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "ephemeral.db")
+			b, fc := replyAnchorBot(t, path)
+			ctx := b.runCtx
+			serviceableChat(t, b, b.db, testChatID)
+			p := b.store.Put(testChatID, testUserID, 0, 1, time.Now(), 0, 77, captchaStages)
+			if err := b.db.PutPending(ctx, storage.PendingRow{ChatID: testChatID, UserID: testUserID,
+				EphemeralID: p.EphemeralID, Stage: p.Stage, ExpiresAt: p.ExpiresAt}); err != nil {
+				t.Fatal(err)
+			}
+			fc.err["getChatMember"] = &telegoapi.Error{ErrorCode: 500}
+			if timeout {
+				b.advanceCaptchaStage(ctx, testChatID, testUserID, p)
+			} else {
+				q := captchaQuery("wrong", testUserID, 0, 0)
+				q.Message.Message().EphemeralMessageID = p.EphemeralID
+				if err := b.handleCallback(nil, q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if public, err := b.db.NeedsPublicCaptcha(ctx, testChatID, testUserID); err != nil || public {
+				t.Fatalf("public before confirmed kick: %v, %v", public, err)
+			}
+			if err := b.db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			restarted, _ := replyAnchorBot(t, path)
+			restarted.reconcilePunishments(restarted.runCtx)
+			if public, err := restarted.db.NeedsPublicCaptcha(ctx, testChatID, testUserID); err != nil || public != timeout {
+				t.Fatalf("public after recovery: %v, %v", public, err)
+			}
+			if statsKinds(t, restarted.db, testChatID, testUserID)[storage.EventKick] != 1 {
+				t.Fatal("expected a single confirmed kick")
+			}
+		})
 	}
 }
 
@@ -300,7 +341,7 @@ func TestFullUnbanFanoutPreservesActiveCaptchaWithoutPunishment(t *testing.T) {
 	b, db, fc := newFlowBot(t)
 	serviceableChat(t, b, db, testChatID)
 	putCaptcha(b, db, testChatID, testUserID, 77)
-	if text := b.fullUnbanChat(testChatID, testUserID, 0); !strings.Contains(text, "попытки сброшены") {
+	if text, err := b.execFullUnban(b.runCtx, testChatID, testUserID, false, &fullUnbanRequest{}); err != nil || !strings.Contains(text, "попытки сброшены") {
 		t.Fatalf("full unban failed: %q", text)
 	}
 	if _, ok := b.store.Get(testChatID, testUserID); !ok || len(pendingRows(t, db)) != 1 || fc.callCount("restrictChatMember") != 0 {
@@ -336,4 +377,157 @@ func interruptAfterKickBan(t *testing.T, b *Bot, fc *fakeCaller, run func()) {
 		}
 	}()
 	run()
+}
+
+func TestFullUnbanSkipsLaterNativeBan(t *testing.T) {
+	b, db, fc := newFlowBot(t)
+	for _, chat := range []int64{testChatID, migratedNewID} {
+		serviceableChat(t, b, db, chat)
+	}
+	if _, err := b.execUnmod("f", testChatID, testUserID, &fullUnbanRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	u := telego.User{ID: testUserID}
+	err := b.handleChatMember(nil, telego.Update{ChatMember: &telego.ChatMemberUpdated{
+		Chat: telego.Chat{ID: migratedNewID, Type: "supergroup"}, From: telego.User{ID: 99}, Date: time.Now().Unix() + 1,
+		OldChatMember: &telego.ChatMemberMember{Status: "member", User: u},
+		NewChatMember: &telego.ChatMemberBanned{Status: "kicked", User: u},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.resumeFullUnbans(b.runCtx)
+	if fc.callCount("unbanChatMember") > 1 {
+		t.Error("later native ban overridden", fc.callBodies("unbanChatMember"))
+	}
+}
+
+func TestLocalUnbanPreservesPendingFullUnban(t *testing.T) {
+	for _, action := range []string{"u", "w"} {
+		t.Run(action, func(t *testing.T) {
+			checkPendingFullUnban(t, action)
+		})
+	}
+}
+
+func checkPendingFullUnban(t *testing.T, action string) {
+	b, db, fc := newFlowBot(t)
+	for _, chat := range []int64{testChatID, migratedNewID} {
+		serviceableChat(t, b, db, chat)
+	}
+	if err := db.AddSpamBanned(b.runCtx, testUserID, testChatID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	fc.errSeq["unbanChatMember"] = []*telegoapi.Error{spamTestFloodWait()}
+	if _, err := b.execUnmod("f", testChatID, testUserID, &fullUnbanRequest{}); err == nil {
+		t.Fatal("wanted delay")
+	}
+	row, found, err := db.GetPendingAdmission(b.runCtx, testChatID, testUserID)
+	if err != nil || !found || row.Action != storage.AdmissionUnban {
+		t.Fatal(err)
+	}
+	before := row
+	if _, err := b.execUnmod(action, testChatID, testUserID, nil); err == nil {
+		t.Fatal("expected ongoing delay")
+	}
+	row, found, err = db.GetPendingAdmission(b.runCtx, testChatID, testUserID)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	if row != before {
+		t.Fatalf("full unban was replaced: %+v", row)
+	}
+	if trusted, err := db.IsTrusted(b.runCtx, testChatID, testUserID); err != nil || trusted != (action == "w") {
+		t.Fatalf("trust after %s: %v / %v", action, trusted, err)
+	}
+	row.RetryNotBefore = 0
+	if err = db.UpdateAdmissionRights(b.runCtx, row); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.execUnmod(action, testChatID, testUserID, nil); !errors.Is(err, errAdmissionBusy) || fc.callCount("unbanChatMember") != 1 {
+		t.Fatalf("local command started pending full unban: %v / %v", fc.callList(), err)
+	}
+	b.reconcileAdmissions(b.runCtx)
+	b.reconcileAdmissions(b.runCtx)
+	flag, err := db.IsSpamBanned(b.runCtx, testUserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flag || fc.callCount("unbanChatMember") != 3 {
+		t.Error("lost full unban")
+	}
+}
+
+func TestPunishmentRespectsMemberRetryAfter(t *testing.T) {
+	b, db, fc := newFlowBot(t)
+	serviceableChat(t, b, db, testChatID)
+	fc.errSeq["getChatMember"] = []*telegoapi.Error{spamTestFloodWait()}
+	_, _, err := b.decideAutomaticPunishment(b.runCtx, testChatID, testUserID, storage.ReasonCaptcha, "")
+	if err == nil {
+		t.Fatal("wanted delay")
+	}
+	b.reconcilePunishments(b.runCtx)
+	p, found, err := db.GetPunishment(b.runCtx, testChatID, testUserID)
+	if err != nil || !found || p.RetryNotBefore < time.Now().Add(4*time.Minute).UnixMilli() || fc.callCount("getChatMember") != 1 {
+		t.Fatalf("retry_after lost: %+v, %v, %v", p, err, fc.callList())
+	}
+}
+
+func TestPunishmentBanRetryAfterSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "punishment.db")
+	b, fc := replyAnchorBot(t, path)
+	serviceableChat(t, b, b.db, testChatID)
+	fc.errSeq["banChatMember"] = []*telegoapi.Error{spamTestFloodWait()}
+	now := time.Now()
+	if _, _, err := b.beginPunishment(b.runCtx, testChatID, testUserID, storage.ReasonCaptcha, "", 1); !isFloodWait(err) {
+		t.Fatalf("expected 429 on ban, got %v", err)
+	}
+	if err := b.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, recovered := replyAnchorBot(t, path)
+	restarted.reconcilePunishments(restarted.runCtx)
+	p, found, err := restarted.db.GetPunishment(restarted.runCtx, testChatID, testUserID)
+	if err != nil || !found || p.Kind != storage.EventBan || p.Attempt != 1 || p.RetryNotBefore < now.Add(300*time.Second).UnixMilli() {
+		t.Fatalf("pending ban lost on restart: %+v / %v", p, err)
+	}
+	if recovered.callCount("getChatMember") != 0 || recovered.callCount("banChatMember") != 0 {
+		t.Fatalf("early retry: %v", recovered.callList())
+	}
+}
+
+func TestWhitelistRetryKeepsLaterNativeBan(t *testing.T) {
+	b, db, fc := newFlowBot(t)
+	ctx := b.runCtx
+	serviceableChat(t, b, db, testChatID)
+	if err := db.AddSpamBanned(ctx, testUserID, testChatID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	fc.errSeq["unbanChatMember"] = []*telegoapi.Error{spamTestFloodWait()}
+	if _, err := b.execUnmod("w", testChatID, testUserID, nil); !isFloodWait(err) {
+		t.Fatalf("expected delayed whitelist: %v", err)
+	}
+	row, found, err := db.GetPendingAdmission(ctx, testChatID, testUserID)
+	if err != nil || !found || row.PardonID == 0 {
+		t.Fatalf("missing whitelist decision: %+v / %v", row, err)
+	}
+	update := memberUpdate(testChatID, leftActor, telego.User{ID: testUserID}, "member", "kicked")
+	update.ChatMember.Date = time.Now().Unix() + 1
+	if err := b.handleChatMember(nil, update); err != nil {
+		t.Fatal(err)
+	}
+	row.RetryNotBefore = 0
+	if err := db.UpdateAdmissionRights(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	b.reconcileAdmissions(ctx)
+	if _, found, err := db.GetPendingAdmission(ctx, testChatID, testUserID); err != nil || found || fc.callCount("unbanChatMember") != 1 {
+		t.Fatalf("whitelist retried after a new ban: %v / %v", fc.callList(), err)
+	}
+	if trusted, err := db.IsTrusted(ctx, testChatID, testUserID); err != nil || !trusted {
+		t.Fatalf("local trust lost: %v", err)
+	}
+	if banned, err := db.IsSpamBanned(ctx, testUserID); err != nil || !banned {
+		t.Fatalf("global ban lost: %v", err)
+	}
 }
