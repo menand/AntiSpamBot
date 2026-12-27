@@ -2,10 +2,12 @@ package bot
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mymmrac/telego"
@@ -433,12 +435,7 @@ func TestReplyWaitReminderFailDisarmsWithPass(t *testing.T) {
 	_ = fc
 }
 
-// TestCaptchaSeriesEphemeralAllStages — эфемерный режим накрывает ВСЮ серию
-// без исключений: каждое сообщение адресовано вступившему, ряд «Впустить»
-// не рисуется ни на одной стадии, каждая стадия пишет в pending СВОЙ
-// ephemeral id (старый не протекает), удаления идут по эфемерному пути.
-// Фолбэка «со второй попытки публично» больше нет — проверяем это на юзере
-// с уже существующей попыткой.
+// Сам по себе счётчик наказаний не меняет видимость капчи.
 func TestCaptchaSeriesEphemeralAllStages(t *testing.T) {
 	ctx := context.Background()
 	b, db, fc := newFlowBot(t)
@@ -452,7 +449,6 @@ func TestCaptchaSeriesEphemeralAllStages(t *testing.T) {
 	if err := db.SetEphemeralEnabled(ctx, testChatID, true); err != nil {
 		t.Fatal(err)
 	}
-	// Пытка в прошлом — фолбэка на публичную капчу больше не существует.
 	if _, err := db.IncrementAttempt(ctx, testChatID, testUserID, attemptsTTL); err != nil {
 		t.Fatal(err)
 	}
@@ -501,6 +497,159 @@ func TestCaptchaSeriesEphemeralAllStages(t *testing.T) {
 	}
 	if n := fc.callCount("deleteMessage"); n != 0 {
 		t.Fatalf("deleteMessage = %d, want 0 (эфемерки удаляются своим методом)", n)
+	}
+}
+
+func TestWrongCaptchaAnswersStayEphemeral(t *testing.T) {
+	b, db, fc := newFlowBot(t)
+	serviceableChat(t, b, db, testChatID)
+	mode := string(captcha.ModeEmoji)
+	if err := db.SetCaptchaMode(t.Context(), testChatID, &mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetEphemeralEnabled(t.Context(), testChatID, true); err != nil {
+		t.Fatal(err)
+	}
+	fc.resp["sendMessage"] = `{"ephemeral_message_id":777}`
+	for i := 1; i <= 3; i++ {
+		b.startCaptcha(testChatID, telego.User{ID: testUserID}, 0)
+		p, ok := b.store.Get(testChatID, testUserID)
+		bodies := fc.callBodies("sendMessage")
+		if !ok || len(bodies) != i || !strings.Contains(bodies[i-1], "receiver_user_id") || strings.Contains(bodies[i-1], "capok:") {
+			t.Fatalf("entry %d must be private: %v", i, bodies)
+		}
+		q := captchaQuery("wrong", testUserID, (p.CorrectIdx+1)%6, 0)
+		q.Message.Message().EphemeralMessageID = p.EphemeralID
+		if err := b.handleCallback(nil, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if k := statsKinds(t, db, testChatID, testUserID); k[storage.EventKick] != 2 || k[storage.EventBan] != 1 {
+		t.Fatalf("wrong answers must still count towards the ban: %v", k)
+	}
+}
+
+func TestAttemptsSweepEveryTwelveHours(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, db, _ := newFlowBot(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		if _, err := db.IncrementAttempt(ctx, testChatID, testUserID, attemptsTTL); err != nil {
+			t.Fatal(err)
+		}
+		check := func(ttl time.Duration, want int) {
+			t.Helper()
+			if got, err := db.AttemptCount(ctx, testChatID, testUserID, ttl); err != nil || got != want {
+				t.Fatalf("attempts = %d, want %d, err=%v", got, want, err)
+			}
+		}
+		time.Sleep(24 * time.Hour)
+		check(attemptsTTL, 1)
+		time.Sleep(time.Second)
+		check(attemptsTTL, 0)
+		go b.attemptsSweepLoop(ctx)
+		synctest.Wait()
+		time.Sleep(12*time.Hour - time.Second)
+		check(48*time.Hour, 1)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		check(48*time.Hour, 0)
+	})
+}
+
+func TestPublicCaptchaAfterOneUnansweredSeries(t *testing.T) {
+	ctx := t.Context()
+	b, db, fc := newFlowBot(t)
+	serviceableChat(t, b, db, testChatID)
+	b.cfg.MaxAttempts = 5
+	mode := string(captcha.ModeCircles)
+	if err := db.SetCaptchaMode(ctx, testChatID, &mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetEphemeralEnabled(ctx, testChatID, true); err != nil {
+		t.Fatal(err)
+	}
+	user := telego.User{ID: testUserID, FirstName: "Аня", Username: "anna_test"}
+	join := func() *captcha.Pending {
+		t.Helper()
+		if !b.startCaptcha(testChatID, user, 33) {
+			t.Fatal("captcha did not start")
+		}
+		p, ok := b.store.Get(testChatID, testUserID)
+		if !ok {
+			t.Fatal("missing captcha")
+		}
+		t.Cleanup(p.Cancel)
+		return p
+	}
+	fc.resp["sendMessage"] = `{"ephemeral_message_id":777}`
+	// Двигаем таймер вручную до конца каждой серии.
+	for _, public := range []bool{false, true} {
+		if public {
+			fc.resp["sendMessage"] = replyAnchorResponse(801)
+		}
+		p := join()
+		for stage := 1; stage <= captchaStages; stage++ {
+			if p == nil || p.Stage != stage {
+				t.Fatalf("stage %d: %+v", stage, p)
+			}
+			bodies := fc.callBodies("sendMessage")
+			body := bodies[len(bodies)-1]
+			if strings.Contains(body, "receiver_user_id") == public || strings.Contains(body, "capok:7") != public ||
+				!strings.Contains(body, `"message_thread_id":33`) {
+				t.Fatalf("public=%v stage=%d: %s", public, stage, body)
+			}
+			if public && stage == 1 {
+				for _, part := range []string{"tg://user?id=7", "@anna_test", "не увидел", "Telegram", "общем чате", "выбери"} {
+					if !strings.Contains(body, part) {
+						t.Fatalf("missing %q: %s", part, body)
+					}
+				}
+			}
+			p.Cancel()
+			p = b.advanceCaptchaStage(ctx, testChatID, testUserID, p)
+		}
+	}
+	if k := statsKinds(t, db, testChatID, testUserID); k[storage.EventKick] != 2 {
+		t.Fatalf("expected two kicks: %v", k)
+	}
+
+	// Следующий вход без username, теперь с картинкой.
+	mode = string(captcha.ModeImage)
+	if err := db.SetCaptchaMode(ctx, testChatID, &mode); err != nil {
+		t.Fatal(err)
+	}
+	user.Username, user.FirstName = "", "Аня <3"
+	var photo string
+	fc.errWhen = func(method string, data *telegoapi.RequestData) bool {
+		if method == "sendPhoto" {
+			raw, err := io.ReadAll(data.BodyStream)
+			if err != nil {
+				t.Error(err)
+			}
+			photo = string(raw)
+		}
+		return false
+	}
+	p := join()
+	if strings.Contains(photo, "ephemeral_message_parameters") || !strings.Contains(photo, "capok:7") ||
+		!strings.Contains(photo, "tg://user?id=7") || !strings.Contains(photo, "Аня &lt;3") ||
+		!strings.Contains(photo, "не увидел") || !strings.Contains(photo, "картинку") {
+		t.Fatal("missing public photo, mention, instructions or approval button")
+	}
+	q := captchaQuery("approve", 9, 0, int64(p.MessageID))
+	q.Data = "capok:7"
+	if err := b.handleApproveCallback(nil, q); err != nil || len(pendingRows(t, db)) != 1 {
+		t.Fatalf("non-admin admitted user: %v", err)
+	}
+	fc.respSeq["getChatMember"] = []string{`{"status":"administrator","user":{"id":9}}`, ""}
+	if err := b.handleApproveCallback(nil, q); err != nil || len(pendingRows(t, db)) != 0 {
+		t.Fatalf("admin approval failed: %v", err)
+	}
+	fc.resp["sendPhoto"] = `{"ephemeral_message_id":999}`
+	join()
+	if !strings.Contains(photo, "receiver_user_id") || strings.Contains(photo, "capok:") {
+		t.Fatal("approval must reset visibility")
 	}
 }
 

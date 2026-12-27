@@ -16,11 +16,12 @@ type SpamVote struct {
 	BotMsgID int
 	// TargetMsgID — подозрительное сообщение; 0 = ПРОФИЛЬНАЯ плашка
 	// (голосование о бане по профилю, целевого сообщения не существует).
-	TargetMsgID   int
-	Fingerprint   string
-	SamplePreview string
-	extraIDs      string
-	AuthorID      int64
+	TargetMsgID      int
+	Fingerprint      string
+	SamplePreview    string
+	SampleUnverified bool // При создании карточки Telegram не подтвердил версию образца.
+	extraIDs         string
+	AuthorID         int64
 	// InitiatorID — кто запустил голосование командой /spam; 0 = плашка ИИ.
 	// Инициатор (как и автор) не голосует в своём репорте.
 	InitiatorID int64
@@ -31,8 +32,8 @@ type SpamVote struct {
 const spamVoteColumns = `chat_id, bot_msg_id, target_msg_id, author_id, initiator_id, prob, created_at, fingerprint, extra_ids, sample_preview`
 
 const insertVote = `
-		INSERT INTO spam_votes (` + spamVoteColumns + `)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?, coalesce(nullif(?, ''), '[]'), ?
+		INSERT INTO spam_votes (` + spamVoteColumns + `, sample_unverified)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, coalesce(nullif(?, ''), '[]'), ?, ?
 		WHERE NOT EXISTS (
 			SELECT 1 FROM spam_votes WHERE chat_id = ? AND author_id = ?
 		) AND NOT EXISTS (
@@ -42,7 +43,22 @@ const insertVote = `
 
 func (v SpamVote) insertArgs() []any {
 	return []any{v.ChatID, v.BotMsgID, v.TargetMsgID, v.AuthorID, v.InitiatorID,
-		v.Prob, v.CreatedAt.Unix(), v.Fingerprint, v.extraIDs, v.SamplePreview, v.ChatID, v.AuthorID, v.ChatID, v.AuthorID}
+		v.Prob, v.CreatedAt.Unix(), v.Fingerprint, v.extraIDs, v.SamplePreview, v.SampleUnverified, v.ChatID, v.AuthorID, v.ChatID, v.AuthorID}
+}
+
+// WatchSpamEdits закрывает окно между отправкой карточки и записью её Telegram ID.
+func (d *DB) WatchSpamEdits(v *SpamVote) func() {
+	d.voteMu.Lock()
+	if d.sendingVotes == nil {
+		d.sendingVotes = make(map[*SpamVote]bool)
+	}
+	d.sendingVotes[v] = false
+	d.voteMu.Unlock()
+	return func() {
+		d.voteMu.Lock()
+		delete(d.sendingVotes, v)
+		d.voteMu.Unlock()
+	}
 }
 
 // PutSpamVoteOnce создаёт голосование ТОЛЬКО если у автора ещё нет живой
@@ -58,6 +74,13 @@ func (v SpamVote) insertArgs() []any {
 // Инвариант «одна активная плашка на автора» общий для всех трёх путей
 // создания: ИИ-спам-чек, профиль-чек и ручной репорт /spam.
 func (d *DB) PutSpamVoteOnce(ctx context.Context, v SpamVote) (bool, error) {
+	d.voteMu.Lock()
+	defer d.voteMu.Unlock()
+	for pending, edited := range d.sendingVotes {
+		if edited && pending.ChatID == v.ChatID && pending.TargetMsgID == v.TargetMsgID && pending.Fingerprint == v.Fingerprint {
+			v.SampleUnverified = true
+		}
+	}
 	res, err := d.sql.ExecContext(ctx, insertVote, v.insertArgs()...)
 	if err != nil {
 		return false, fmt.Errorf("put spam vote once: %w", err)
@@ -71,10 +94,10 @@ func (d *DB) PutSpamVoteOnce(ctx context.Context, v SpamVote) (bool, error) {
 
 func (d *DB) PutSpamVote(ctx context.Context, v SpamVote) error {
 	_, err := d.sql.ExecContext(ctx, `
-		INSERT INTO spam_votes (`+spamVoteColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?)
+		INSERT INTO spam_votes (`+spamVoteColumns+`, sample_unverified)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)
 		ON CONFLICT(chat_id, bot_msg_id) DO NOTHING
-	`, v.ChatID, v.BotMsgID, v.TargetMsgID, v.AuthorID, v.InitiatorID, v.Prob, v.CreatedAt.Unix(), v.Fingerprint, v.SamplePreview)
+	`, v.ChatID, v.BotMsgID, v.TargetMsgID, v.AuthorID, v.InitiatorID, v.Prob, v.CreatedAt.Unix(), v.Fingerprint, v.SamplePreview, v.SampleUnverified)
 	if err != nil {
 		return fmt.Errorf("put spam vote: %w", err)
 	}
@@ -156,7 +179,7 @@ func (d *DB) HasPendingVoteForAuthor(ctx context.Context, chatID, authorID int64
 // заехавший в окне между чтением плашки и записью бюллетеня, иначе навсегда
 // осиротил бы строку (сирот никто не чистит) и получил бы ложное «Голос
 // учтён». ok=false — голосование уже закрыто.
-func (d *DB) UpsertBallot(ctx context.Context, chatID int64, botMsgID int, voterID int64, isSpam bool) (bool, error) {
+func (d *DB) UpsertBallot(ctx context.Context, chatID int64, botMsgID int, voterID int64, isSpam bool, ttl time.Duration) (bool, error) {
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("upsert ballot: begin: %w", err)
@@ -164,8 +187,8 @@ func (d *DB) UpsertBallot(ctx context.Context, chatID int64, botMsgID int, voter
 	defer tx.Rollback() //nolint:errcheck // откат после Commit — no-op
 	var one int
 	err = tx.QueryRowContext(ctx,
-		`SELECT 1 FROM spam_votes WHERE chat_id = ? AND bot_msg_id = ?`,
-		chatID, botMsgID).Scan(&one)
+		`SELECT 1 FROM spam_votes WHERE chat_id = ? AND bot_msg_id = ? AND created_at > unixepoch() - ?`,
+		chatID, botMsgID, int64(ttl/time.Second)).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -752,6 +775,21 @@ func (v SpamVote) SpamMessageIDs() ([]int, error) {
 		ids = append(ids, v.TargetMsgID)
 	}
 	return ids, nil
+}
+
+// После правки голос на карточке уже не подтверждает исходный образец.
+func (d *DB) MarkSpamEdit(ctx context.Context, chatID int64, msgID int, fingerprint string) error {
+	d.voteMu.Lock()
+	for v := range d.sendingVotes {
+		if v.ChatID == chatID && v.TargetMsgID == msgID && v.Fingerprint != fingerprint {
+			d.sendingVotes[v] = true
+		}
+	}
+	d.voteMu.Unlock()
+	_, err := d.sql.ExecContext(ctx, `UPDATE spam_votes SET sample_unverified = 1
+		WHERE chat_id = ? AND target_msg_id = ? AND bot_msg_id > 0 AND fingerprint <> '' AND fingerprint <> ?`,
+		chatID, msgID, fingerprint)
+	return err
 }
 
 // TrackSpamMessage не зависит от захвата переписки и настроек ИИ.

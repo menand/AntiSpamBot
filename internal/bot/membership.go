@@ -81,6 +81,17 @@ func (b *Bot) handleChatMember(ctx *th.Context, update telego.Update) error {
 	if !b.chatServiceable(upd.Chat.ID) {
 		return nil
 	}
+	if newStatus == "kicked" && (b.me == nil || upd.From.ID != b.me.ID) {
+		unlock, err := b.rights.lock(b.runCtx, upd.Chat.ID, user.ID, false)
+		if err != nil {
+			return err
+		}
+		err = b.db.RememberNativeBan(b.runCtx, upd.Chat.ID, user.ID, upd.Date)
+		unlock()
+		if err != nil {
+			return err
+		}
+	}
 	if user.IsBot {
 		if !upd.OldChatMember.MemberIsMember() && upd.NewChatMember.MemberIsMember() {
 			actor := &upd.From
@@ -275,8 +286,7 @@ func (b *Bot) handleMyChatMember(ctx *th.Context, update telego.Update) error {
 	}
 
 	if newStatus == "left" || newStatus == "kicked" {
-		b.dropChat(b.runCtx, upd.Chat.ID, "bot left/kicked")
-		return nil
+		return b.dropChat(b.runCtx, upd.Chat.ID, "bot left/kicked")
 	}
 
 	if upd.Chat.Type != "group" && upd.Chat.Type != "supergroup" {
@@ -386,51 +396,32 @@ func (b *Bot) markBotAddedAt(chatID int64) {
 // write-through-кэша обязательно: иначе позднейший rememberChat с
 // неизменившимся названием пропустит запись в БД и чат никогда не вернётся
 // в реестр.
-func (b *Bot) dropChat(ctx context.Context, chatID int64, why string) {
+func (b *Bot) dropChat(ctx context.Context, chatID int64, why string) error {
 	b.log.Info("dropping chat from registry", "chat", chatID, "reason", why)
+	b.setApprovalCache(chatID, false)
 	b.store.CancelChatKickoffs(chatID)
 	for _, p := range b.store.TakeChat(chatID) {
 		p.Cancel()
 	}
-	if err := b.db.DeletePendingChat(ctx, chatID); err != nil {
-		b.log.Warn("delete pending captchas", "err", err, "chat", chatID)
-	}
 	for _, p := range b.replies.TakeChat(chatID) {
 		p.Cancel()
 	}
-	if err := b.db.DeleteChatManualMutes(ctx, chatID); err != nil {
-		b.log.Warn("delete pending manual mutes", "err", err, "chat", chatID)
-	}
-	if err := b.db.DeleteChatPunishments(ctx, chatID); err != nil {
-		b.log.Warn("delete pending punishments", "err", err, "chat", chatID)
-	}
-	if err := b.db.DeleteChatAdmissions(ctx, chatID); err != nil {
-		b.log.Warn("delete pending admissions", "err", err, "chat", chatID)
-	}
-
-	if err := b.db.DeletePendingRepliesChat(ctx, chatID); err != nil {
-		b.log.Warn("delete pending replies", "err", err, "chat", chatID)
-	}
-	if err := b.db.DeleteReplyWatchesChat(ctx, chatID); err != nil {
-		b.log.Warn("delete reply watches", "err", err, "chat", chatID)
-	}
-	// Голосования тоже: оставшаяся плашка жила бы до суточного свипа, и
-	// золотой голос в уже не обслуживаемом чате выдал бы глобальный бан.
-	if err := b.db.DeleteChatSpamVotes(ctx, chatID); err != nil {
-		b.log.Warn("delete chat spam votes", "err", err, "chat", chatID)
-	}
-	// Карантины чата: бота в чате больше нет, кормить цензор нечем.
 	b.quar.RemoveChat(chatID)
-	if err := b.db.DeleteChatQuarantine(ctx, chatID); err != nil {
-		b.log.Warn("delete chat quarantine", "err", err, "chat", chatID)
-	}
-	if err := b.db.DeleteChat(ctx, chatID); err != nil {
-		b.log.Warn("delete chat", "err", err, "chat", chatID)
+	// Реестр удаляем последним. До успешной очистки повтор безопасен, доступ закрыт.
+	for _, remove := range []func(context.Context, int64) error{
+		b.db.DeletePendingChat, b.db.DeleteChatManualMutes, b.db.DeleteChatPunishments,
+		b.db.DeleteChatAdmissions, b.db.DeletePendingRepliesChat, b.db.DeleteReplyWatchesChat,
+		b.db.DeleteChatSpamVotes, b.db.DeleteChatQuarantine, b.db.DeleteChat,
+	} {
+		if err := remove(ctx, chatID); err != nil {
+			return err
+		}
 	}
 	b.cacheMu.Lock()
 	delete(b.chatCache, chatID)
 	b.cacheMu.Unlock()
 	b.delApprovalCache(chatID)
+	return nil
 }
 
 // reconcileChats один раз на старте прочёсывает реестр чатов и выбрасывает
@@ -452,8 +443,17 @@ func (b *Bot) reconcileChats(ctx context.Context) {
 			ChatID: tu.ID(c.ChatID),
 			UserID: b.me.ID,
 		})
+		var apiErr *telegoapi.Error
+		if errors.As(err, &apiErr) && apiErr.Parameters != nil && apiErr.Parameters.MigrateToChatID != 0 {
+			if err := b.migrateChatState(c.ChatID, apiErr.Parameters.MigrateToChatID); err != nil {
+				b.log.Warn("reconcile migrated chat", "err", err, "chat", c.ChatID)
+			}
+			continue
+		}
 		if reason, stale := staleChatReason(m, err); stale {
-			b.dropChat(ctx, c.ChatID, reason)
+			if err := b.dropChat(ctx, c.ChatID, reason); err != nil {
+				b.log.Warn("remove stale chat", "err", err, "chat", c.ChatID)
+			}
 		} else if err != nil {
 			// Транзиентное (сеть, 429, 5xx): строку оставляем, следующий
 			// рестарт попробует снова.
@@ -470,8 +470,13 @@ func (b *Bot) reconcileChats(ctx context.Context) {
 func staleChatReason(m telego.ChatMember, err error) (string, bool) {
 	if err != nil {
 		var apiErr *telegoapi.Error
-		if errors.As(err, &apiErr) && (apiErr.ErrorCode == 400 || apiErr.ErrorCode == 403) {
-			return apiErr.Description, true
+		if errors.As(err, &apiErr) {
+			desc := strings.ToLower(apiErr.Description)
+			if (apiErr.ErrorCode == 400 && desc == "bad request: chat not found") ||
+				(apiErr.ErrorCode == 403 && (strings.HasPrefix(desc, "forbidden: bot was kicked") ||
+					strings.HasPrefix(desc, "forbidden: bot is not a member"))) {
+				return apiErr.Description, true
+			}
 		}
 		return "", false
 	}

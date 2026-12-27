@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mymmrac/telego"
@@ -147,6 +148,19 @@ func (b *Bot) prepareSpamVerdict(ctx context.Context, id, chatID, userID int64) 
 		v.Outcome = outcome
 	}
 
+	if serviceable && v.Outcome == storage.SpamBanDenied && strings.HasPrefix(v.BanReason, storage.ReasonReplySpam) {
+		// Время ожидания решения Telegram не должно привести к мгновенному кику.
+		deadline := time.Now().Add(b.effectiveStageInterval(b.chatSettings(ctx, v.ChatID)))
+		row, released, err := b.db.ReleaseReplySpam(ctx, v.ID, deadline)
+		if err != nil {
+			b.log.Warn("restore declined reply spam", "err", err, "id", v.ID)
+			return v, false
+		}
+		if released {
+			p := b.replies.Put(row.ChatID, row.UserID, row.ExpiresAt, row.ThreadID, row.Stage, row.GreetingMsgID)
+			b.goSafe("replyWaitLoop", func() { b.replyWaitLoop(row.ChatID, row.UserID, p) })
+		}
+	}
 	banned := v.Outcome == storage.SpamBanApplied
 	if banned && v.Fingerprint != "" && !v.FanoutReady {
 		// Решение уже в SQLite. Отправка запроса не задерживает кросс-бан.
@@ -228,23 +242,25 @@ func (b *Bot) executeAcceptedSpamVerdict(ctx context.Context, v storage.SpamVerd
 	if !v.IsSpam {
 		return storage.SpamCleared
 	}
-	if v.BanReason != "" || v.RetryNotBefore != 0 {
-		applied, protected, err := b.spamBanMemberState(ctx, v.ChatID, v.AuthorID)
-		if err != nil {
-			b.log.Warn("check spam ban before recovery", "err", err, "id", v.ID)
-			b.deferSpamVerdict(ctx, v.ID, err)
-			return ""
-		}
-		if protected {
+	applied, protected, err := b.spamBanMemberState(ctx, v.ChatID, v.AuthorID)
+	if err != nil {
+		b.log.Warn("check spam ban target", "err", err, "id", v.ID)
+		if definitiveTelegramRejection(err) {
 			return storage.SpamUnavailable
 		}
-		if applied {
-			if err := b.retireSpamBanAdmission(ctx, v.ChatID, v.AuthorID); err != nil {
-				b.log.Warn("retire admission after recovered spam ban", "err", err, "id", v.ID)
-				return ""
-			}
-			return storage.SpamBanApplied
+		b.deferSpamVerdict(ctx, v.ID, err)
+		return ""
+	}
+	if protected {
+		return storage.SpamUnavailable
+	}
+	// При первом исполнении голосования чужой бан не подтверждает наш.
+	if applied && v.BanReason != "" {
+		if err := b.retireSpamBanAdmission(ctx, v.ChatID, v.AuthorID); err != nil {
+			b.log.Warn("retire admission after recovered spam ban", "err", err, "id", v.ID)
+			return ""
 		}
+		return storage.SpamBanApplied
 	}
 	if err := b.banRevokeWith(ctx, v.ChatID, v.AuthorID, tgBackoffs, isFloodWait); err != nil {
 		b.log.Warn("accepted spam verdict ban", "err", err, "chat", v.ChatID, "user", v.AuthorID)
@@ -362,6 +378,10 @@ func (b *Bot) executeSpamBan(v storage.SpamVote, reason, why string) (banned boo
 		b.log.Warn("save direct spam decision", "err", err, "chat", v.ChatID, "user", v.AuthorID)
 		return false, 0
 	}
+	return b.applyDirectSpamBan(v, reason, why, id)
+}
+
+func (b *Bot) applyDirectSpamBan(v storage.SpamVote, reason, why string, id int64) (banned bool, verdictID int64) {
 	if err := b.banRevokeWith(b.runCtx, v.ChatID, v.AuthorID, tgBackoffs, isFloodWait); err != nil {
 		// Бан не прошёл (обычно нет прав): юзер остаётся в чате, поэтому
 		// событие spamban не пишем, его приветствие и активные проверки
@@ -369,13 +389,12 @@ func (b *Bot) executeSpamBan(v storage.SpamVote, reason, why string) (banned boo
 		// провал бана оставил бы его в капча-мьюте навсегда без шанса
 		// на восстановление (pending-строки уже не спасти).
 		b.log.Warn("spam ban", "err", err, "chat", v.ChatID, "user", v.AuthorID)
-		if b.deferSpamVerdict(b.runCtx, id, err) {
+		if b.deferSpamVerdict(b.runCtx, id, err) || !definitiveTelegramRejection(err) {
 			return false, id
 		}
-		if definitiveTelegramRejection(err) {
-			if err := b.db.CancelSpamVerdict(b.runCtx, id); err != nil {
-				b.log.Warn("close refused direct spam verdict", "err", err, "id", id)
-			}
+		if err := b.db.CancelSpamVerdict(b.runCtx, id); err != nil {
+			b.log.Warn("close refused direct spam verdict", "err", err, "id", id)
+			return false, id
 		}
 	} else {
 		banned = true

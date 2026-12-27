@@ -67,6 +67,9 @@ func (b *Bot) onSuccess(ctx context.Context, p *captcha.Pending, answer string) 
 }
 
 func (b *Bot) retryAdmission(ctx context.Context, chatID, userID int64) error {
+	if err := b.waitForPoll(ctx); err != nil {
+		return err
+	}
 	unlock, err := b.rights.lock(ctx, chatID, userID, false)
 	if err != nil {
 		return err
@@ -80,13 +83,19 @@ func (b *Bot) executePendingAdmission(ctx context.Context, chatID, userID int64)
 	if err != nil || !exists {
 		return err
 	}
-	if (row.Action == storage.AdmissionUnbanChat || row.Action == storage.AdmissionLocalUnban) && row.PardonID > 0 {
+	if row.PardonID > 0 {
 		newer, err := b.db.NewerSpamDecision(ctx, chatID, userID, row.PardonID)
 		if err != nil {
 			return err
 		}
 		if newer {
-			return b.db.DeletePendingAdmission(ctx, row)
+			if row.Action == storage.AdmissionUnban {
+				// Продолжаем обход остальных чатов без снятия нового местного бана.
+				row.UnbanDone, row.ReleaseNeeded, row.ClosesCheck = true, false, false
+				row.BanPending, row.QuarantineUntil = false, 0
+				return b.executeAdmission(ctx, &row)
+			}
+			return b.retireBannedAdmission(ctx, row)
 		}
 	}
 	return b.executeAdmission(ctx, &row)
@@ -117,7 +126,14 @@ func (b *Bot) executeAdmission(ctx context.Context, row *storage.PendingAdmissio
 		return fmt.Errorf("punishment reconciliation pending")
 	}
 	if row.Action != storage.AdmissionCaptcha && !row.UnbanDone {
-		if err := b.unban(ctx, chatID, userID); err != nil {
+		if time.Now().UnixMilli() < row.RetryNotBefore {
+			return errAdmissionBusy
+		}
+		if err := b.unban(ctx, chatID, userID, isFloodWait); err != nil {
+			if until, limited := spamBanRetryAt(err); limited {
+				row.RetryNotBefore = until.UnixMilli()
+				err = errors.Join(err, b.db.UpdateAdmissionRights(ctx, *row))
+			}
 			return fmt.Errorf("unban pending: %w", err)
 		}
 		row.UnbanDone = true
@@ -251,6 +267,7 @@ func (b *Bot) reconcileAdmissions(ctx context.Context) {
 			b.log.Warn("retry admission", "err", err, "chat", row.ChatID, "user", row.UserID)
 		}
 	}
+	b.resumeFullUnbans(ctx)
 }
 
 func (b *Bot) reportCaptchaSaveError(ctx *th.Context, query telego.CallbackQuery, err error) {
@@ -284,6 +301,9 @@ func (b *Bot) answerAdmissionCallback(ctx *th.Context, query telego.CallbackQuer
 }
 
 func (b *Bot) admissionRetryLoop(ctx context.Context) {
+	if b.waitForPoll(ctx) != nil {
+		return
+	}
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 	for {
@@ -307,9 +327,16 @@ func (b *Bot) execPersistentUnmod(action string, chatID, userID int64) (string, 
 	if err := b.checkManualMute(ctx, chatID, userID); err != nil {
 		return "Я ещё проверяю, действует ли предыдущий мьют. Повтори команду чуть позже.", err
 	}
-	row, err := b.prepareManualAdmission(ctx, action, chatID, userID, 0, nil)
+	row, err := b.prepareManualAdmission(ctx, action, chatID, userID, 0, 0, nil)
 	if err != nil {
 		return "", err
+	}
+	// Локальная команда не должна запускать восстановление полного разбана до конца первой выборки.
+	if row.Action == storage.AdmissionUnban {
+		if action == storage.AdmissionWhitelist {
+			return "Участник добавлен в список доверенных. Полный разбан ещё выполняется.", errAdmissionBusy
+		}
+		return admissionPendingText, errAdmissionBusy
 	}
 	if confirmed, err := b.applyManualAdmission(ctx, row); err != nil {
 		if confirmed {
@@ -326,9 +353,9 @@ func (b *Bot) execPersistentUnmod(action string, chatID, userID int64) (string, 
 	return "♻️ " + b.mentionFor(userID) + " разбанен — может зайти заново.", nil
 }
 
-func (b *Bot) prepareManualAdmission(ctx context.Context, action string, chatID, userID, pardonID int64, otherChats []int64) (storage.PendingAdmission, error) {
+func (b *Bot) prepareManualAdmission(ctx context.Context, action string, chatID, userID, pardonID, requesterID int64, otherChats []int64) (storage.PendingAdmission, error) {
 	row, err := b.db.AcceptManualAdmission(ctx, storage.PendingAdmission{
-		ChatID: chatID, UserID: userID, Action: action, Generation: rand.Text(), PardonID: pardonID,
+		ChatID: chatID, UserID: userID, Action: action, Generation: rand.Text(), PardonID: pardonID, RequesterID: requesterID,
 	}, otherChats)
 	if err != nil {
 		return row, err

@@ -46,17 +46,30 @@ const (
 	plashkaPersistFailed                       // строка не записана, кнопки были бы мертвы
 )
 
+func voteSampleMatches(v storage.SpamVote, card *telego.Message) bool {
+	if v.Fingerprint == "" {
+		return true
+	}
+	return card != nil && card.ReplyToMessage != nil && card.ReplyToMessage.MessageID == v.TargetMsgID &&
+		spamFingerprint(card.ReplyToMessage) == v.Fingerprint
+}
+
 // createSpamPlashka — общая фабрика: отправляет сообщение голосования и
 // атомарно захватывает строку «одна плашка на автора»; при провале persist
 // или проигранной гонке сносит СВОЁ свежее сообщение (две живых голосовалки
 // на одного автора дали бы два независимых вердикта и дубли уведомлений).
 // what — префикс логов ("AI spam" / "profile" / "spam report").
 func (b *Bot) createSpamPlashka(what string, params *telego.SendMessageParams, vote storage.SpamVote) (msgID int, out plashkaOutcome) {
+	if vote.Fingerprint != "" {
+		defer b.db.WatchSpamEdits(&vote)()
+	}
 	sent, err := b.api.SendMessage(b.runCtx, params)
 	if err != nil {
 		b.log.Warn("send "+what+" vote message", "err", err, "chat", vote.ChatID)
 		return 0, plashkaSendFailed
 	}
+	// Автор мог изменить текст ещё во время проверки ИИ, до записи голосования.
+	vote.SampleUnverified = !voteSampleMatches(vote, sent)
 	vote.BotMsgID = sent.MessageID
 	inserted, err := b.db.PutSpamVoteOnce(b.runCtx, vote)
 	if err != nil {
@@ -146,10 +159,11 @@ func (b *Bot) handleSpamVoteCallback(ctx *th.Context, query telego.CallbackQuery
 			tu.CallbackQuery(query.ID).WithText("Не получилось — попробуй ещё раз."))
 		return nil
 	}
-	if !found || (dm && v.TargetMsgID != sourceMsgID) {
+	closed := !found || time.Since(v.CreatedAt) >= spamVoteTTL
+	if closed || (dm && v.TargetMsgID != sourceMsgID) {
 		_ = b.api.AnswerCallbackQuery(ctx,
 			tu.CallbackQuery(query.ID).WithText("Голосование уже закрыто."))
-		if !found {
+		if closed {
 			closeDMVote()
 		}
 		return nil
@@ -195,8 +209,10 @@ func (b *Bot) handleSpamVoteCallback(ctx *th.Context, query telego.CallbackQuery
 			role = "владелец "
 			toast = "Решение владельца принято."
 		}
-		taken, err := b.acceptSpamVerdict(v, owner, func(int, int) (bool, string, bool) {
-			return isSpamVote, role + userLabel(query.From), true
+		// В ЛС исходник находится в отдельном сообщении. Для группы сверяем и сам клик.
+		confirmSample := owner && (dm || voteSampleMatches(v, query.Message.Message()))
+		taken, err := b.acceptSpamVerdict(v, confirmSample, func(int, int) (bool, string, bool) {
+			return isSpamVote, role + userLabel(query.From), time.Since(v.CreatedAt) < spamVoteTTL
 		})
 		if err != nil {
 			toast = "Не удалось сохранить решение — попробуй ещё раз."
@@ -241,7 +257,7 @@ func (b *Bot) handleSpamVoteCallback(ctx *th.Context, query telego.CallbackQuery
 		return nil
 	}
 
-	ok, err := b.db.UpsertBallot(b.runCtx, chatID, botMsgID, voter, isSpamVote)
+	ok, err := b.db.UpsertBallot(b.runCtx, chatID, botMsgID, voter, isSpamVote, spamVoteTTL)
 	if err != nil {
 		b.log.Warn("upsert ballot", "err", err, "chat", chatID)
 		_ = b.api.AnswerCallbackQuery(ctx,

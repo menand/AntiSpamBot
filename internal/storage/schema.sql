@@ -1,6 +1,8 @@
 CREATE TABLE IF NOT EXISTS handled_telegram_updates (
     bot_id    INTEGER NOT NULL,
     update_id INTEGER NOT NULL,
+    departed_chat_id INTEGER NOT NULL DEFAULT 0,
+    pending_rejoin BLOB,
     PRIMARY KEY (bot_id, update_id)
 );
 
@@ -25,6 +27,7 @@ CREATE TABLE IF NOT EXISTS attempts (
     chat_id    INTEGER NOT NULL,
     user_id    INTEGER NOT NULL,
     count      INTEGER NOT NULL,
+    public_captcha_until INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (chat_id, user_id)
 );
@@ -251,6 +254,7 @@ CREATE TABLE IF NOT EXISTS spam_sample_cards (
 -- Активные голосования «спам/не спам»: плашка бота под подозрительным
 -- сообщением. Всё состояние в БД — переживает рестарты без таймеров.
 CREATE TABLE IF NOT EXISTS spam_votes (
+    sample_unverified INTEGER NOT NULL DEFAULT 1,
     chat_id       INTEGER NOT NULL,
     bot_msg_id    INTEGER NOT NULL, -- сообщение-плашка с кнопками
     fingerprint   TEXT NOT NULL DEFAULT '',
@@ -316,6 +320,7 @@ CREATE TABLE IF NOT EXISTS chat_spam_decisions (
     user_id INTEGER NOT NULL,
     verdict_id INTEGER NOT NULL DEFAULT 0,
     pardon_id INTEGER NOT NULL DEFAULT 0,
+    pardon_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (chat_id, user_id)
 );
 
@@ -335,6 +340,7 @@ CREATE TABLE IF NOT EXISTS spam_banned (
 -- по образцу pending_captchas. Приветствие-якорь сносится при кике за
 -- молчание по id из таблицы greetings (TakeGreetingMsg).
 CREATE TABLE IF NOT EXISTS pending_replies (
+    spam_verdict_id INTEGER REFERENCES spam_verdicts(id) ON DELETE SET NULL,
     chat_id         INTEGER NOT NULL,
     user_id         INTEGER NOT NULL,
     expires_at      INTEGER NOT NULL,
@@ -458,6 +464,13 @@ CREATE TABLE IF NOT EXISTS bot_meta (
     value TEXT NOT NULL
 );
 
+-- Образцы только добавляются. Обе ветки подтверждения меняют версию в той же транзакции.
+CREATE TRIGGER IF NOT EXISTS confirmed_spam_insert AFTER INSERT ON confirmed_spam
+BEGIN
+    INSERT INTO bot_meta(key, value) VALUES ('fuzzy_spam_version', 1)
+    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1;
+END;
+
 -- Глобальные (не пер-чатовые) настройки ЛС-уведомлений. Имя историческое:
 -- spam_notify/mod_notify доступны только владельцам (OWNER_IDS), а
 -- daily_report — и админам чатов, так что owner_id хранит любой user id.
@@ -518,8 +531,20 @@ CREATE TABLE IF NOT EXISTS owner_dm_links (
 );
 CREATE INDEX IF NOT EXISTS idx_owner_dm_links_at ON owner_dm_links(at);
 
+-- Остальные чаты после подтверждения полного разбана в исходном.
+CREATE TABLE IF NOT EXISTS full_unban_targets (
+    pardon_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    requester_id INTEGER NOT NULL,
+    retry_not_before INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (pardon_id, chat_id)
+);
+
 -- Принятые решения о допуске, для которых ещё не подтверждены права Telegram.
 CREATE TABLE IF NOT EXISTS pending_admissions (
+    requester_id INTEGER NOT NULL DEFAULT 0,
+    retry_not_before INTEGER NOT NULL DEFAULT 0,
     chat_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL,
     generation TEXT NOT NULL,
@@ -555,5 +580,6 @@ CREATE TABLE IF NOT EXISTS pending_punishments (
     attempt INTEGER NOT NULL,
     ban_until INTEGER NOT NULL,
     ban_confirmed INTEGER NOT NULL DEFAULT 0,
+    retry_not_before INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (chat_id, user_id)
 );

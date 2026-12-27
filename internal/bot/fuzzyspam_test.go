@@ -68,12 +68,19 @@ func TestFuzzySpamMenuAndBan(t *testing.T) {
 	b.cfg.OwnerIDs = map[int64]struct{}{9: {}}
 	cmd := reportCommand(9, &telego.User{ID: 777})
 	cmd.ReplyToMessage.Text = "Срочная подработка за 5000 рублей"
+	if got := b.similarSpam(cmd.ReplyToMessage); got != "" {
+		t.Fatal(got)
+	}
 	if err := b.handleSpamCommand(nil, cmd); err != nil {
 		t.Fatal(err)
 	}
 	m := telego.Message{Chat: cmd.Chat, MessageID: 42, From: &telego.User{ID: 778}, Text: "Срочная подработка за 9000 рублей!"}
 	if got := b.similarSpam(&m); !strings.Contains(got, "100.00%") {
 		t.Fatalf("default: %q", got)
+	}
+	first := &b.fuzzySamples[0]
+	if b.similarSpam(&m) == "" || first != &b.fuzzySamples[0] {
+		t.Fatal("unchanged samples reloaded")
 	}
 	router, err := th.NewBotHandler(b.api, nil)
 	if err != nil {

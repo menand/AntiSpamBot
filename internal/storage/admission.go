@@ -23,16 +23,17 @@ type PendingAdmission struct {
 	ReleaseNeeded, ClosesCheck, UnbanDone bool
 	BanPending                            bool
 	QuarantineUntil                       int64
-	PardonID                              int64
+	PardonID, RequesterID                 int64
+	RetryNotBefore                        int64
 }
 
 const admissionColumns = `chat_id, user_id, generation, action, message_id, ephemeral_msg_id,
-	thread_id, release_needed, closes_check, quarantine_until, unban_done, ban_pending, pardon_id`
+	thread_id, release_needed, closes_check, quarantine_until, unban_done, ban_pending, pardon_id, requester_id, retry_not_before`
 
 func scanAdmission(row interface{ Scan(...any) error }) (PendingAdmission, error) {
 	var p PendingAdmission
 	err := row.Scan(&p.ChatID, &p.UserID, &p.Generation, &p.Action, &p.MessageID,
-		&p.EphemeralID, &p.ThreadID, &p.ReleaseNeeded, &p.ClosesCheck, &p.QuarantineUntil, &p.UnbanDone, &p.BanPending, &p.PardonID)
+		&p.EphemeralID, &p.ThreadID, &p.ReleaseNeeded, &p.ClosesCheck, &p.QuarantineUntil, &p.UnbanDone, &p.BanPending, &p.PardonID, &p.RequesterID, &p.RetryNotBefore)
 	return p, err
 }
 
@@ -97,17 +98,28 @@ func (d *DB) AcceptManualAdmission(ctx context.Context, p PendingAdmission, othe
 		return p, err
 	}
 	defer tx.Rollback() //nolint:errcheck
+	if p.Action == AdmissionWhitelist {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO trusted_users (chat_id, user_id, at)
+			VALUES (?, ?, ?) ON CONFLICT(chat_id, user_id) DO NOTHING`, p.ChatID, p.UserID, time.Now().Unix()); err != nil {
+			return p, err
+		}
+	}
 	old, err := scanAdmission(tx.QueryRowContext(ctx, `SELECT `+admissionColumns+
 		` FROM pending_admissions WHERE chat_id = ? AND user_id = ?`, p.ChatID, p.UserID))
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return p, err
 	}
 	if err == nil {
+		// Доверие сохраняем отдельно, а очередь полного разбана оставляем владельцу.
+		if old.Action == AdmissionUnban && (p.Action == AdmissionLocalUnban || p.Action == AdmissionWhitelist) {
+			return old, tx.Commit()
+		}
 		p.ReleaseNeeded, p.ClosesCheck = old.ReleaseNeeded, old.ClosesCheck
 		p.MessageID, p.EphemeralID = old.MessageID, old.EphemeralID
 		p.UnbanDone = old.UnbanDone && !old.BanPending
+		p.RetryNotBefore = old.RetryNotBefore
 	}
-	if p.Action == AdmissionUnban || p.Action == AdmissionLocalUnban {
+	if p.Action == AdmissionUnban || p.Action == AdmissionLocalUnban || p.Action == AdmissionWhitelist {
 		p.PardonID, err = nextSpamDecision(ctx, tx)
 		if err != nil {
 			return p, err
@@ -146,9 +158,9 @@ func (d *DB) AcceptManualAdmission(ctx context.Context, p PendingAdmission, othe
 		return p, err
 	}
 	p.ReleaseNeeded = p.ReleaseNeeded || quarantined
-	if p.Action == AdmissionWhitelist {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO trusted_users (chat_id, user_id, at)
-			VALUES (?, ?, ?) ON CONFLICT(chat_id, user_id) DO NOTHING`, p.ChatID, p.UserID, time.Now().Unix()); err != nil {
+	// После передачи работы в pending_admissions повтор остаётся за ней одной.
+	if p.Action == AdmissionUnbanChat {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM full_unban_targets WHERE pardon_id = ? AND chat_id = ?`, p.PardonID, p.ChatID); err != nil {
 			return p, err
 		}
 	}
@@ -169,20 +181,21 @@ func (d *DB) AcceptManualAdmission(ctx context.Context, p PendingAdmission, othe
 
 func putAdmission(ctx context.Context, tx *sql.Tx, p PendingAdmission) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO pending_admissions (`+admissionColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(chat_id, user_id) DO UPDATE SET generation = excluded.generation,
 			action = excluded.action, message_id = excluded.message_id, ephemeral_msg_id = excluded.ephemeral_msg_id,
 			thread_id = excluded.thread_id, release_needed = excluded.release_needed,
 			closes_check = excluded.closes_check, quarantine_until = excluded.quarantine_until, unban_done = excluded.unban_done,
-			ban_pending = excluded.ban_pending, pardon_id = excluded.pardon_id
+			ban_pending = excluded.ban_pending, pardon_id = excluded.pardon_id, requester_id = excluded.requester_id,
+			retry_not_before = excluded.retry_not_before
 	`, p.ChatID, p.UserID, p.Generation, p.Action, p.MessageID, p.EphemeralID, p.ThreadID,
-		p.ReleaseNeeded, p.ClosesCheck, p.QuarantineUntil, p.UnbanDone, p.BanPending, p.PardonID)
+		p.ReleaseNeeded, p.ClosesCheck, p.QuarantineUntil, p.UnbanDone, p.BanPending, p.PardonID, p.RequesterID, p.RetryNotBefore)
 	return err
 }
 
 func (d *DB) UpdateAdmissionRights(ctx context.Context, p PendingAdmission) error {
-	r, err := d.sql.ExecContext(ctx, `UPDATE pending_admissions SET quarantine_until = ?, unban_done = ?, ban_pending = ?
-		WHERE chat_id = ? AND user_id = ? AND generation = ?`, p.QuarantineUntil, p.UnbanDone, p.BanPending,
+	r, err := d.sql.ExecContext(ctx, `UPDATE pending_admissions SET quarantine_until = ?, unban_done = ?, ban_pending = ?, retry_not_before = ?
+		WHERE chat_id = ? AND user_id = ? AND generation = ?`, p.QuarantineUntil, p.UnbanDone, p.BanPending, p.RetryNotBefore,
 		p.ChatID, p.UserID, p.Generation)
 	if err != nil {
 		return err
@@ -222,6 +235,13 @@ func (d *DB) FinishAdmission(ctx context.Context, p PendingAdmission, replyDeadl
 	}
 	now := time.Now().Unix()
 	if p.Action == AdmissionUnban {
+		// AcceptManualAdmission уже сохранил снимок чатов с этим pardon_id.
+		// Передаём их фоновому обходу в той же транзакции, что и снятие бана.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO full_unban_targets (pardon_id, chat_id, user_id, requester_id)
+			SELECT pardon_id, chat_id, user_id, ? FROM chat_spam_decisions
+			WHERE user_id = ? AND pardon_id = ? AND pardon_id > 0 AND chat_id NOT IN (0, ?)`, p.RequesterID, p.UserID, p.PardonID, p.ChatID); err != nil {
+			return false, err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM spam_banned WHERE user_id = ? AND decision_id <= ?`, p.UserID, p.PardonID); err != nil {
 			return false, err
 		}
@@ -244,7 +264,7 @@ func (d *DB) FinishAdmission(ctx context.Context, p PendingAdmission, replyDeadl
 	if !replyDeadline.IsZero() {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO pending_replies (chat_id, user_id, expires_at, thread_id, welcome_claimed)
 			VALUES (?, ?, ?, ?, 1) ON CONFLICT(chat_id, user_id) DO UPDATE SET expires_at = excluded.expires_at,
-			thread_id = excluded.thread_id, stage = 1, greeting_msg_id = 0, suspended = 0, welcome_claimed = 1`,
+			thread_id = excluded.thread_id, stage = 1, greeting_msg_id = 0, spam_verdict_id = NULL, suspended = 0, welcome_claimed = 1`,
 			p.ChatID, p.UserID, replyDeadline.Unix(), p.ThreadID); err != nil {
 			return false, err
 		}
@@ -259,5 +279,41 @@ func (d *DB) FinishAdmission(ctx context.Context, p PendingAdmission, replyDeadl
 
 func (d *DB) DeleteChatAdmissions(ctx context.Context, chatID int64) error {
 	_, err := d.sql.ExecContext(ctx, `DELETE FROM pending_admissions WHERE chat_id = ?`, chatID)
+	return err
+}
+
+type FullUnbanTarget struct {
+	PardonID, UserID, RequesterID int64
+	ChatInfo
+}
+
+func (d *DB) DueFullUnbanTargets(ctx context.Context, now time.Time) ([]FullUnbanTarget, error) {
+	rows, err := d.sql.QueryContext(ctx, `SELECT t.pardon_id, t.user_id, t.requester_id, t.chat_id, coalesce(c.title, ''), coalesce(c.username, '')
+		FROM full_unban_targets t LEFT JOIN chats c ON c.chat_id = t.chat_id
+		WHERE t.retry_not_before <= ?
+		ORDER BY t.pardon_id, c.title, t.chat_id`, now.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck
+	var out []FullUnbanTarget
+	for rows.Next() {
+		var t FullUnbanTarget
+		if err := rows.Scan(&t.PardonID, &t.UserID, &t.RequesterID, &t.ChatID, &t.Title, &t.Username); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) DeferFullUnbanTarget(ctx context.Context, t FullUnbanTarget, until time.Time) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE full_unban_targets SET retry_not_before = ?
+		WHERE pardon_id = ? AND chat_id = ?`, until.UnixMilli(), t.PardonID, t.ChatID)
+	return err
+}
+
+func (d *DB) FinishFullUnbanTarget(ctx context.Context, t FullUnbanTarget) error {
+	_, err := d.sql.ExecContext(ctx, `DELETE FROM full_unban_targets WHERE pardon_id = ? AND chat_id = ?`, t.PardonID, t.ChatID)
 	return err
 }

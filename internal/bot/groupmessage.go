@@ -144,20 +144,19 @@ func (b *Bot) handleGroupMessage(ctx *th.Context, message telego.Message) error 
 		Username:  user.Username,
 	})
 
-	// Расширенный сбор статистики: сохраняем полную запись сообщения (текст +
-	// цитата). Non-blocking (канал), горячий путь модерации не ждёт БД.
-	b.captureMessage(&message, captureKindFor(&message))
-
-	newcomer := b.isNewcomer(b.runCtx, chatID, user.ID, when)
-	if err := b.db.IncMessage(b.runCtx, chatID, when, newcomer); err != nil {
-		b.log.Warn("inc message", "err", err)
+	var updateID int
+	if ctx != nil {
+		updateID = ctx.UpdateID()
 	}
-
-	rec, err := b.db.RecordMessage(b.runCtx, chatID, user.ID, when)
+	newcomer := b.isNewcomer(b.runCtx, chatID, user.ID, when)
+	rec, err := b.db.RecordTelegramMessage(b.runCtx, chatID, user.ID, when, b.me.ID, updateID, newcomer)
 	if err != nil {
-		b.log.Warn("record message", "err", err)
+		return fmt.Errorf("record group message: %w", err)
+	}
+	if rec.MessageCount == 0 {
 		return nil
 	}
+	b.captureMessage(&message, captureKindFor(&message))
 	b.maybeAnnounceReturn(ctx, message, user, rec)
 	b.maybeSpamCheck(message, rec.MessageCount)
 	return nil

@@ -6,6 +6,27 @@ import (
 	"time"
 )
 
+func TestNativeBanAfterLegacyWhitelist(t *testing.T) {
+	ctx, db := t.Context(), openTest(t)
+	if _, err := db.AcceptManualAdmission(ctx, PendingAdmission{
+		ChatID: -1, UserID: 42, Action: AdmissionWhitelist, Generation: "legacy",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.ExecContext(ctx, `UPDATE pending_admissions SET pardon_id = 0;
+		DELETE FROM chat_spam_decisions; UPDATE trusted_users SET at = 100`); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []int64{99, 101} {
+		if err := db.RememberNativeBan(ctx, -1, 42, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := db.GetPendingAdmission(ctx, -1, 42); err != nil || ok != (at < 100) {
+			t.Fatalf("ban at %d: pending=%v err=%v", at, ok, err)
+		}
+	}
+}
+
 func TestSpamVoteLifecycle(t *testing.T) {
 	ctx := context.Background()
 	db := openTest(t)
@@ -32,12 +53,12 @@ func TestSpamVoteLifecycle(t *testing.T) {
 	}
 
 	// Голоса: upsert + переголосование. Все — при живом голосовании.
-	if ok, err := db.UpsertBallot(ctx, -1, 100, 7, true); err != nil || !ok {
+	if ok, err := db.UpsertBallot(ctx, -1, 100, 7, true, 24*time.Hour); err != nil || !ok {
 		t.Fatalf("ballot on live vote: ok=%v err=%v", ok, err)
 	}
-	_, _ = db.UpsertBallot(ctx, -1, 100, 8, true)
-	_, _ = db.UpsertBallot(ctx, -1, 100, 9, false)
-	_, _ = db.UpsertBallot(ctx, -1, 100, 9, true) // передумал
+	_, _ = db.UpsertBallot(ctx, -1, 100, 8, true, 24*time.Hour)
+	_, _ = db.UpsertBallot(ctx, -1, 100, 9, false, 24*time.Hour)
+	_, _ = db.UpsertBallot(ctx, -1, 100, 9, true, 24*time.Hour) // передумал
 	yes, no, err := db.CountBallots(ctx, -1, 100)
 	if err != nil || yes != 3 || no != 0 {
 		t.Fatalf("want 3:0 after re-vote, got %d:%d err=%v", yes, no, err)
@@ -137,8 +158,8 @@ func TestListBallots(t *testing.T) {
 
 	v := SpamVote{ChatID: -1, BotMsgID: 100, TargetMsgID: 99, AuthorID: 42, Prob: 95, CreatedAt: time.Now()}
 	_ = db.PutSpamVote(ctx, v)
-	_, _ = db.UpsertBallot(ctx, -1, 100, 7, true)
-	_, _ = db.UpsertBallot(ctx, -1, 100, 8, false)
+	_, _ = db.UpsertBallot(ctx, -1, 100, 7, true, 24*time.Hour)
+	_, _ = db.UpsertBallot(ctx, -1, 100, 8, false, 24*time.Hour)
 
 	ballots, err := db.ListBallots(ctx, -1, 100)
 	if err != nil || len(ballots) != 2 {
@@ -355,7 +376,7 @@ func TestUpsertBallotOnClosedVote(t *testing.T) {
 	ctx := context.Background()
 	db := openTest(t)
 	// Голосование не создавалось: бюллетень-сироту не пишем, ok=false.
-	ok, err := db.UpsertBallot(ctx, -5, 77, 9, true)
+	ok, err := db.UpsertBallot(ctx, -5, 77, 9, true, 24*time.Hour)
 	if err != nil {
 		t.Fatalf("upsert on missing vote: %v", err)
 	}
@@ -371,14 +392,14 @@ func TestUpsertBallotOnClosedVote(t *testing.T) {
 	if err := db.PutSpamVote(ctx, SpamVote{ChatID: -5, BotMsgID: 78, AuthorID: 42, Prob: 100, CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := db.UpsertBallot(ctx, -5, 78, 9, true); err != nil || !ok {
+	if ok, err := db.UpsertBallot(ctx, -5, 78, 9, true, 24*time.Hour); err != nil || !ok {
 		t.Fatalf("ballot on live vote: ok=%v err=%v", ok, err)
 	}
 	taken, err := db.TakeSpamVote(ctx, -5, 78)
 	if err != nil || !taken {
 		t.Fatalf("take: %v %v", taken, err)
 	}
-	if ok, _ := db.UpsertBallot(ctx, -5, 78, 9, false); ok {
+	if ok, _ := db.UpsertBallot(ctx, -5, 78, 9, false, 24*time.Hour); ok {
 		t.Fatal("ballot after take must be rejected")
 	}
 }

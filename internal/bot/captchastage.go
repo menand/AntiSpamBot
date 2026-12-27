@@ -176,12 +176,15 @@ func (b *Bot) sendCaptchaStage(ctx context.Context, settings storage.ChatSetting
 		}
 	}
 
-	// Эфемерный режим — на ВСЮ серию без исключений: капча, напоминание и
-	// последнее предупреждение видны только вступившему (и боту). Ряд
-	// «Впустить» на эфемерных стадиях не рисуется вовсе: админы сообщение
-	// не видят. Осознанная плата режима: оффлайн-юзер может не увидеть ни
-	// одного сообщения серии, а админы не могут впустить его вручную.
-	ephemeral := settings.EphemeralEnabled
+	publicRetry := false
+	if stage == 1 && settings.EphemeralEnabled {
+		var err error
+		publicRetry, err = b.db.NeedsPublicCaptcha(ctx, chatID, userID)
+		if err != nil {
+			b.log.Warn("check ephemeral captcha failures", "err", err, "chat", chatID, "user", userID)
+		}
+	}
+	ephemeral := settings.EphemeralEnabled && !publicRetry
 
 	// Контракт раскладки: ряд 0 — варианты в порядке индексов, ряд 1 — кнопка
 	// админа. buttonLabel читает row 0 по этому контракту — при перестановке
@@ -207,6 +210,9 @@ func (b *Bot) sendCaptchaStage(ctx context.Context, settings storage.ChatSetting
 		b.log.Warn("fetch user info for captcha", "err", ierr, "chat", chatID, "user", userID)
 	}
 	mention := mentionOrID(infos, userID)
+	if publicRetry && infos[userID].Username != "" {
+		mention = mentionFromInfo(storage.UserInfo{UserID: userID, Username: infos[userID].Username})
+	}
 	minutes := int(interval.Minutes())
 
 	// Отправка ретраится: 429 прилетает ровно во время масс-джойна, а
@@ -215,7 +221,7 @@ func (b *Bot) sendCaptchaStage(ctx context.Context, settings storage.ChatSetting
 	var msg *telego.Message
 	var err error
 	if photo != nil {
-		caption := captchaPhotoCaption(stage, mention, minutes)
+		caption := captchaPhotoCaption(stage, mention, minutes, publicRetry)
 		err = retryTG(ctx, func() error {
 			// Params пересоздаются на каждую попытку: bytes.Reader одноразовый,
 			// повторная отправка того же объекта ушла бы с пустым телом.
@@ -235,7 +241,7 @@ func (b *Bot) sendCaptchaStage(ctx context.Context, settings storage.ChatSetting
 			return e
 		})
 	} else {
-		text := captchaStageText(stage, mention, correct.Prompt, minutes)
+		text := captchaStageText(stage, mention, correct.Prompt, minutes, publicRetry)
 		params := tu.Message(tu.ID(chatID), text).
 			WithParseMode(telego.ModeHTML).
 			WithReplyMarkup(kb)
@@ -344,6 +350,8 @@ func (b *Bot) sendNextCaptchaStage(parent context.Context, chatID, userID int64,
 		return nil
 	}
 	settings := b.chatSettings(ctx, chatID)
+	// Видимость выбираем один раз на вход, в том числе при рестарте между стадиями.
+	settings.EphemeralEnabled = p.EphemeralID != 0
 	next := storage.PendingRow{ChatID: chatID, UserID: userID, ThreadID: p.ThreadID, Stage: p.Stage + 1, Generation: rand.Text()}
 	prepared, err := b.db.PrepareNextCaptcha(ctx, next, p.MessageID, p.EphemeralID)
 	if err != nil {
@@ -430,7 +438,7 @@ func (b *Bot) advanceCaptchaStage(ctx context.Context, chatID, userID int64, p *
 	if p.Stage >= captchaStages {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := b.onFail(cleanupCtx, p, "таймаут"); err != nil {
+		if err := b.onFail(cleanupCtx, p, storage.CaptchaTimeoutDetail); err != nil {
 			b.log.Error("on fail timeout", "err", err, "chat", chatID, "user", userID)
 			return nil
 		}
@@ -547,10 +555,19 @@ func (b *Bot) onFail(ctx context.Context, p *captcha.Pending, reason string) err
 		})
 }
 
+func captchaGreeting(mention string, publicRetry bool) string {
+	greeting := "Привет, " + mention + "!\n"
+	if publicRetry {
+		greeting += "В прошлый раз ты не ответил на капчу. Может, ты её не увидел? " +
+			"Возможно, у тебя старая версия Telegram. Попробуй ещё раз в общем чате.\n\n"
+	}
+	return greeting
+}
+
 // captchaStageText — текст сообщения капчи для стадии серии: 1 — обычный
 // промпт, 2 — напоминание, 3 — последнее предупреждение. minutes — интервал
 // стадии; упоминание и верный эмодзи подставляются вызывающим.
-func captchaStageText(stage int, mention, prompt string, minutes int) string {
+func captchaStageText(stage int, mention, prompt string, minutes int, publicRetry bool) string {
 	switch stage {
 	case 2:
 		return fmt.Sprintf("⏳ %s, напоминаю: капча ещё не пройдена.\n"+
@@ -561,13 +578,13 @@ func captchaStageText(stage int, mention, prompt string, minutes int) string {
 			"Выбери <b>%s</b>, иначе через %s тебя исключат из чата.",
 			mention, prompt, minutesAcc(minutes))
 	default:
-		return fmt.Sprintf("Привет, %s!\nДля защиты от спама выбери <b>%s</b>.\n⏱ У тебя %s.",
-			mention, prompt, minutesNom(minutes))
+		return captchaGreeting(mention, publicRetry) + fmt.Sprintf("Для защиты от спама выбери <b>%s</b>.\n⏱ У тебя %s.",
+			prompt, minutesNom(minutes))
 	}
 }
 
 // captchaPhotoCaption — подпись к картинке капчи по стадиям серии.
-func captchaPhotoCaption(stage int, mention string, minutes int) string {
+func captchaPhotoCaption(stage int, mention string, minutes int, publicRetry bool) string {
 	switch stage {
 	case 2:
 		return fmt.Sprintf("⏳ %s, напоминаю: капча ещё не пройдена.\n"+
@@ -578,7 +595,7 @@ func captchaPhotoCaption(stage int, mention string, minutes int) string {
 			"Выбери эмодзи, который больше всего похож на картинку. Иначе через %s тебя исключат из чата.",
 			mention, minutesAcc(minutes))
 	default:
-		return fmt.Sprintf("Привет, %s!\nВ течение %s выбери эмодзи, который больше всего похож на картинку.",
-			mention, minutesGen(minutes))
+		return captchaGreeting(mention, publicRetry) + fmt.Sprintf("В течение %s выбери эмодзи, который больше всего похож на картинку.",
+			minutesGen(minutes))
 	}
 }

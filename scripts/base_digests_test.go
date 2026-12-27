@@ -70,3 +70,13 @@ esac
 		t.Fatalf("missing amd64 must fail closed: %s", out)
 	}
 }
+
+func TestDockerContextExcludesGraphify(t *testing.T) {
+	data, err := os.ReadFile("../.dockerignore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains("\n"+string(data)+"\n", "\ngraphify-out/\n") {
+		t.Fatal("local Graphify output included in Docker build context")
+	}
+}

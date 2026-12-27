@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 
 	_ "modernc.org/sqlite"
 )
@@ -16,7 +17,9 @@ import (
 var schemaSQL string
 
 type DB struct {
-	sql *sql.DB
+	sql          *sql.DB
+	voteMu       sync.Mutex
+	sendingVotes map[*SpamVote]bool
 }
 
 func Open(ctx context.Context, path string) (*DB, error) {
@@ -54,6 +57,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		column string
 		stmt   string
 	}{
+		{"attempts", "public_captcha_until", `ALTER TABLE attempts ADD COLUMN public_captcha_until INTEGER NOT NULL DEFAULT 0`},
 		{"chat_settings", "max_attempts", `ALTER TABLE chat_settings ADD COLUMN max_attempts INTEGER`},
 		{"chat_settings", "captcha_timeout_seconds", `ALTER TABLE chat_settings ADD COLUMN captcha_timeout_seconds INTEGER`},
 		{"chat_settings", "daily_stats_enabled", `ALTER TABLE chat_settings ADD COLUMN daily_stats_enabled INTEGER NOT NULL DEFAULT 0`},
@@ -85,6 +89,8 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		{"chats", "bot_added_at", `ALTER TABLE chats ADD COLUMN bot_added_at INTEGER`},
 		{"confirmed_spam", "message_json", `ALTER TABLE confirmed_spam ADD COLUMN message_json TEXT`},
 		{"confirmed_spam", "approved_at", `ALTER TABLE confirmed_spam ADD COLUMN approved_at INTEGER`},
+		// У старых открытых голосований версия сообщения не сверялась.
+		{"spam_votes", "sample_unverified", `ALTER TABLE spam_votes ADD COLUMN sample_unverified INTEGER NOT NULL DEFAULT 1`},
 		{"spam_votes", "sample_preview", `ALTER TABLE spam_votes ADD COLUMN sample_preview TEXT NOT NULL DEFAULT ''`},
 		{"spam_verdicts", "owner_confirmed", `ALTER TABLE spam_verdicts ADD COLUMN owner_confirmed INTEGER NOT NULL DEFAULT 0`},
 		{"spam_verdicts", "sample_preview", `ALTER TABLE spam_verdicts ADD COLUMN sample_preview TEXT NOT NULL DEFAULT ''`},
@@ -97,6 +103,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		{"chat_settings", "quarantine_enabled", `ALTER TABLE chat_settings ADD COLUMN quarantine_enabled INTEGER NOT NULL DEFAULT 0`},
 		{"chat_settings", "quarantine_hours", `ALTER TABLE chat_settings ADD COLUMN quarantine_hours INTEGER`},
 		{"pending_captchas", "stage", `ALTER TABLE pending_captchas ADD COLUMN stage INTEGER NOT NULL DEFAULT 1`},
+		{"pending_replies", "spam_verdict_id", `ALTER TABLE pending_replies ADD COLUMN spam_verdict_id INTEGER REFERENCES spam_verdicts(id) ON DELETE SET NULL`},
 		{"pending_replies", "stage", `ALTER TABLE pending_replies ADD COLUMN stage INTEGER NOT NULL DEFAULT 1`},
 		{"pending_replies", "thread_id", `ALTER TABLE pending_replies ADD COLUMN thread_id INTEGER NOT NULL DEFAULT 0`},
 		{"pending_captchas", "suspended", `ALTER TABLE pending_captchas ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0`},
@@ -106,6 +113,12 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		{"pending_replies", "greeting_msg_id", `ALTER TABLE pending_replies ADD COLUMN greeting_msg_id INTEGER NOT NULL DEFAULT 0`},
 		{"pending_replies", "welcome_claimed", `ALTER TABLE pending_replies ADD COLUMN welcome_claimed INTEGER NOT NULL DEFAULT 0`},
 		{"pending_admissions", "ban_pending", `ALTER TABLE pending_admissions ADD COLUMN ban_pending INTEGER NOT NULL DEFAULT 0`},
+		{"pending_admissions", "requester_id", `ALTER TABLE pending_admissions ADD COLUMN requester_id INTEGER NOT NULL DEFAULT 0`},
+		{"pending_admissions", "retry_not_before", `ALTER TABLE pending_admissions ADD COLUMN retry_not_before INTEGER NOT NULL DEFAULT 0`},
+		{"handled_telegram_updates", "departed_chat_id", `ALTER TABLE handled_telegram_updates ADD COLUMN departed_chat_id INTEGER NOT NULL DEFAULT 0`},
+		{"handled_telegram_updates", "pending_rejoin", `ALTER TABLE handled_telegram_updates ADD COLUMN pending_rejoin BLOB`},
+		{"chat_spam_decisions", "pardon_at", `ALTER TABLE chat_spam_decisions ADD COLUMN pardon_at INTEGER NOT NULL DEFAULT 0`},
+		{"pending_punishments", "retry_not_before", `ALTER TABLE pending_punishments ADD COLUMN retry_not_before INTEGER NOT NULL DEFAULT 0`},
 		{"pending_admissions", "pardon_id", `ALTER TABLE pending_admissions ADD COLUMN pardon_id INTEGER NOT NULL DEFAULT 0`},
 		{"spam_banned", "decision_id", `ALTER TABLE spam_banned ADD COLUMN decision_id INTEGER NOT NULL DEFAULT 0`},
 		{"spam_verdicts", "fanout_ready", `ALTER TABLE spam_verdicts ADD COLUMN fanout_ready INTEGER NOT NULL DEFAULT 0`},

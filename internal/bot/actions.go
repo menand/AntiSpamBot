@@ -307,18 +307,15 @@ func (b *Bot) releaseDetached(chatID, userID int64) {
 	}
 }
 
-// unban снимает бан (вторая половина кика), ретраясь на короткой лестнице,
-// чтобы транзиентная ошибка API не превратила кик в перманентный бан
-// (почему короткая — см. kickUnbanBackoffs). OnlyIfBanned делает вызов
-// идемпотентным.
-func (b *Bot) unban(ctx context.Context, chatID, userID int64) error {
-	err := retryWith(ctx, kickUnbanBackoffs, func() error {
+// Очереди сохраняют retry_after сразу, пока контекст ещё позволяет записать срок в БД.
+func (b *Bot) unban(ctx context.Context, chatID, userID int64, stop func(error) bool) error {
+	err := retryWithStop(ctx, kickUnbanBackoffs, func() error {
 		return b.api.UnbanChatMember(ctx, &telego.UnbanChatMemberParams{
 			ChatID:       tu.ID(chatID),
 			UserID:       userID,
 			OnlyIfBanned: true,
 		})
-	})
+	}, stop)
 	if err != nil {
 		return fmt.Errorf("unban after retries: %w", err)
 	}
@@ -329,14 +326,14 @@ func (b *Bot) unban(ctx context.Context, chatID, userID int64) error {
 // реплай-чека живёт в 10-секундном cleanup-контексте, полный tgBackoffs
 // (7 c чистого сна плюс растяжки retry_after) там не помещается — обрыв
 // посреди лестницы означал бы вечный мьют без шанса на восстановление.
-// На 429 retryWith по-прежнему растягивает ожидание до retry_after.
+// На 429 очередь наказаний сохраняет retry_after до следующего запуска.
 func (b *Bot) banShort(ctx context.Context, chatID, userID int64) error {
-	err := retryWith(ctx, kickUnbanBackoffs, func() error {
+	err := retryWithStop(ctx, kickUnbanBackoffs, func() error {
 		return b.api.BanChatMember(ctx, &telego.BanChatMemberParams{
 			ChatID: tu.ID(chatID),
 			UserID: userID,
 		})
-	})
+	}, isFloodWait)
 	if err != nil {
 		return fmt.Errorf("ban (short ladder) after retries: %w", err)
 	}

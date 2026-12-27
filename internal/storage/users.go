@@ -28,6 +28,11 @@ type MessageRecord struct {
 // сообщения (или времени входа, если юзер раньше не писал). Если нет ни того
 // ни другого baseline, HasBaseline = false.
 func (d *DB) RecordMessage(ctx context.Context, chatID, userID int64, at time.Time) (MessageRecord, error) {
+	return d.RecordTelegramMessage(ctx, chatID, userID, at, 0, 0, false)
+}
+
+// RecordTelegramMessage фиксирует оба счётчика вместе с ID апдейта. Нулевой счётчик означает повтор.
+func (d *DB) RecordTelegramMessage(ctx context.Context, chatID, userID int64, at time.Time, botID int64, updateID int, newcomer bool) (MessageRecord, error) {
 	var mr MessageRecord
 	atUnix := at.Unix()
 
@@ -37,6 +42,20 @@ func (d *DB) RecordMessage(ctx context.Context, chatID, userID int64, at time.Ti
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	if botID != 0 {
+		if updateID > 0 {
+			r, err := tx.ExecContext(ctx, markTelegramHandled, botID, updateID, 0)
+			if err != nil {
+				return mr, err
+			}
+			if n, err := r.RowsAffected(); err != nil || n == 0 {
+				return mr, err
+			}
+		}
+		if err := incMessage(ctx, tx, chatID, at, newcomer); err != nil {
+			return mr, err
+		}
+	}
 	var firstMsg, lastMsg sql.NullInt64
 	err = tx.QueryRowContext(ctx,
 		`SELECT first_message_at, last_message_at, message_count FROM user_activity WHERE chat_id = ? AND user_id = ?`,
@@ -176,20 +195,6 @@ type UserCount struct {
 	// (events.reason). Заполняется TopFailers/EventUsers; "" = нет причины
 	// (старые строки). Разворачивает в текст humanReason в internal/bot.
 	LastReason string
-}
-
-// CountPassedUsers возвращает количество уникальных юзеров, прошедших капчу
-// в [from, until).
-func (d *DB) CountPassedUsers(ctx context.Context, chatID int64, from, until time.Time) (int, error) {
-	var n int
-	err := d.sql.QueryRowContext(ctx, `
-		SELECT COUNT(DISTINCT user_id) FROM events
-		WHERE chat_id = ? AND kind = 'pass' AND at >= ? AND at < ?
-	`, chatID, from.Unix(), until.Unix()).Scan(&n)
-	if err != nil {
-		return 0, fmt.Errorf("count passed users: %w", err)
-	}
-	return n, nil
 }
 
 // CountEventUsers возвращает количество уникальных юзеров с событиями

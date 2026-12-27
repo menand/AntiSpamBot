@@ -8,6 +8,9 @@ import (
 	"time"
 )
 
+// CaptchaTimeoutDetail сохраняется в pending_punishments и переживает повтор санкции.
+const CaptchaTimeoutDetail = "таймаут"
+
 type PendingPunishment struct {
 	ChatID, UserID             int64
 	Generation, Reason, Detail string
@@ -15,14 +18,15 @@ type PendingPunishment struct {
 	Attempt                    int
 	BanUntil                   int64
 	BanConfirmed               bool
+	RetryNotBefore             int64
 }
 
-const punishmentColumns = `chat_id, user_id, generation, kind, reason, detail, attempt, ban_until, ban_confirmed`
+const punishmentColumns = `chat_id, user_id, generation, kind, reason, detail, attempt, ban_until, ban_confirmed, retry_not_before`
 
 func scanPunishment(scanner interface{ Scan(...any) error }) (PendingPunishment, error) {
 	var p PendingPunishment
 	err := scanner.Scan(&p.ChatID, &p.UserID, &p.Generation, &p.Kind, &p.Reason, &p.Detail,
-		&p.Attempt, &p.BanUntil, &p.BanConfirmed)
+		&p.Attempt, &p.BanUntil, &p.BanConfirmed, &p.RetryNotBefore)
 	return p, err
 }
 
@@ -54,9 +58,16 @@ func (d *DB) LoadPunishments(ctx context.Context) ([]PendingPunishment, error) {
 
 // DeferPunishment запоминает исход проверки до подтверждения членства.
 func (d *DB) DeferPunishment(ctx context.Context, p PendingPunishment) error {
+	if p.Kind != "" {
+		// Отменённую за время запроса санкцию нельзя создать заново.
+		_, err := d.sql.ExecContext(ctx, `UPDATE pending_punishments SET retry_not_before = max(retry_not_before, ?)
+            WHERE chat_id = ? AND user_id = ? AND generation = ?`, p.RetryNotBefore, p.ChatID, p.UserID, p.Generation)
+		return err
+	}
 	_, err := d.sql.ExecContext(ctx, `INSERT INTO pending_punishments (`+punishmentColumns+`)
-		VALUES (?, ?, ?, '', ?, ?, 0, 0, 0) ON CONFLICT(chat_id, user_id) DO NOTHING`,
-		p.ChatID, p.UserID, p.Generation, p.Reason, p.Detail)
+		VALUES (?, ?, ?, '', ?, ?, 0, 0, 0, ?) ON CONFLICT(chat_id, user_id) DO UPDATE SET
+		retry_not_before = max(retry_not_before, excluded.retry_not_before) WHERE generation = excluded.generation`,
+		p.ChatID, p.UserID, p.Generation, p.Reason, p.Detail, p.RetryNotBefore)
 	return err
 }
 
@@ -89,7 +100,7 @@ func (d *DB) BeginPunishment(ctx context.Context, p PendingPunishment, limit int
 	}
 	if deferred {
 		p.Generation, p.Detail = old.Generation, old.Detail
-		if _, err := tx.ExecContext(ctx, `UPDATE pending_punishments SET kind = ?, attempt = ?, ban_until = ?
+		if _, err := tx.ExecContext(ctx, `UPDATE pending_punishments SET kind = ?, attempt = ?, ban_until = ?, retry_not_before = 0
 			WHERE chat_id = ? AND user_id = ? AND generation = ?`, p.Kind, p.Attempt, p.BanUntil,
 			p.ChatID, p.UserID, p.Generation); err != nil {
 			return p, false, err
@@ -97,7 +108,7 @@ func (d *DB) BeginPunishment(ctx context.Context, p PendingPunishment, limit int
 		return p, true, tx.Commit()
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO pending_punishments (`+punishmentColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`, p.ChatID, p.UserID, p.Generation, p.Kind, p.Reason,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`, p.ChatID, p.UserID, p.Generation, p.Kind, p.Reason,
 		p.Detail, p.Attempt, p.BanUntil); err != nil {
 		return p, false, err
 	}
@@ -139,12 +150,28 @@ func (d *DB) FinishPunishment(ctx context.Context, p PendingPunishment, kind Eve
 	if err != nil || n == 0 {
 		return false, err
 	}
+	// Только таймаут доставленной эфемерной капчи. При долгом повторе санкции
+	// очистка могла уже удалить суточный счётчик, его не восстанавливаем.
+	if p.Reason == ReasonCaptcha && p.Detail == CaptchaTimeoutDetail && (kind == EventKick || kind == EventBan) {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO attempts (chat_id, user_id, count, updated_at, public_captcha_until)
+			SELECT chat_id, user_id, 0, 0, ? FROM pending_captchas
+			WHERE chat_id = ? AND user_id = ? AND ephemeral_msg_id > 0
+			ON CONFLICT(chat_id, user_id) DO UPDATE SET public_captcha_until = excluded.public_captcha_until`,
+			time.Now().Add(publicCaptchaTTL).Unix(), p.ChatID, p.UserID); err != nil {
+			return false, err
+		}
+	}
 	for _, query := range []string{
 		`DELETE FROM pending_captchas WHERE chat_id = ? AND user_id = ?`,
 		`DELETE FROM pending_replies WHERE chat_id = ? AND user_id = ?`,
 		`DELETE FROM pending_admissions WHERE chat_id = ? AND user_id = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, query, p.ChatID, p.UserID); err != nil {
+			return false, err
+		}
+	}
+	if kind == EventBan {
+		if err := rememberLocalBan(ctx, tx, p.ChatID, p.UserID); err != nil {
 			return false, err
 		}
 	}

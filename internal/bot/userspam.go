@@ -285,7 +285,7 @@ func (b *Bot) execGoldenSpamReport(message telego.Message, r *telego.Message, ta
 	// revoke уже стёр её. Исход честный по флагу бана.
 	text := "🚩 " + b.mentionFor(targetID) + " забанен за спам. Сообщения удалены.\nКто подтвердил спам: " + b.mentionFor(message.From.ID)
 	if !banned && verdictID != 0 {
-		text = "🚩 Жалоба принята. Telegram ограничил частоту запросов, бот повторит бан позже."
+		text = "🚩 Жалоба принята. Бот проверит результат и при необходимости повторит бан позже."
 	} else if !banned {
 		text = "🚩 Жалоба принята, но забанить не удалось — проверь права бота."
 	}

@@ -26,7 +26,7 @@ func TestAcceptedSpamVerdictSurvivesRestart(t *testing.T) {
 			if err != nil || id == 0 {
 				t.Fatalf("accept did not freeze the vote: %d / %v", id, err)
 			}
-			if accepted, err := b.db.UpsertBallot(b.runCtx, vote.ChatID, vote.BotMsgID, 501, false); err != nil || accepted {
+			if accepted, err := b.db.UpsertBallot(b.runCtx, vote.ChatID, vote.BotMsgID, 501, false, spamVoteTTL); err != nil || accepted {
 				t.Fatalf("accepted verdict was changed by a later ballot: %v / %v", accepted, err)
 			}
 			if accepted, err := b.db.AcceptSpamVerdict(b.runCtx, vote.ChatID, vote.BotMsgID, false, func(int, int) (bool, string, bool) {
@@ -126,7 +126,7 @@ func TestPardonCancelsAcceptedSpamVerdictsAfterRestart(t *testing.T) {
 					t.Fatal(err)
 				}
 				if action == "f" {
-					b.fullUnbanEverywhere(testUserID, 0, full)
+					b.resumeFullUnbans(b.runCtx)
 				}
 				if got := fc.callCount("unbanChatMember"); got != len(chats) {
 					t.Fatalf("pardon did not apply in all intended chats: %v", fc.callList())
@@ -176,7 +176,7 @@ func TestDelayedFullUnbanKeepsNewSpamVerdict(t *testing.T) {
 	if finished, err := db.FinishSpamVerdict(b.runCtx, v.ID, v.ChatID); err != nil || !finished {
 		t.Fatalf("finish fresh verdict: %t / %v", finished, err)
 	}
-	b.fullUnbanEverywhere(testUserID, 0, full)
+	b.resumeFullUnbans(b.runCtx)
 	if fc.callCount("unbanChatMember") != 1 {
 		t.Fatalf("delayed full unban removed a fresh ban: %v", fc.callList())
 	}
@@ -318,14 +318,14 @@ func TestSpamFanoutResumesPerChat(t *testing.T) {
 			restarted, recovered := replyAnchorBot(t, path)
 			ctx = restarted.runCtx
 			if scenario == "after Telegram before saving" {
-				recovered.resp["getChatMember"] = `{"status":"kicked","until_date":0,"user":{"id":7}}`
+				recovered.respSeq["getChatMember"] = []string{`{"status":"kicked","until_date":0,"user":{"id":7}}`, ""}
 			}
 			if scenario == "later full unban" {
 				var full fullUnbanRequest
 				if _, err := restarted.execUnmod("f", testChatID, testUserID, &full); err != nil {
 					t.Fatal(err)
 				}
-				restarted.fullUnbanEverywhere(testUserID, 0, full)
+				restarted.resumeFullUnbans(restarted.runCtx)
 				if global, err := restarted.db.IsSpamBanned(ctx, testUserID); err != nil || global {
 					t.Fatalf("full unban did not clear old global spam mark: %t / %v", global, err)
 				}
@@ -344,8 +344,8 @@ func TestSpamFanoutResumesPerChat(t *testing.T) {
 			if len(bodies) != wantBans || (wantBans > 0 && !strings.Contains(bodies[len(bodies)-1], `"chat_id":-100200`)) {
 				t.Fatalf("restart sent the wrong bans: %v, want %d", bodies, wantBans)
 			}
-			if scenario == "after Telegram before saving" && recovered.callCount("getChatMember") != 1 {
-				t.Fatalf("uncertain target was not checked exactly once: %v", recovered.callList())
+			if scenario == "after Telegram before saving" && recovered.callCount("getChatMember") != 2 {
+				t.Fatalf("expected one membership check per target: %v", recovered.callList())
 			}
 			if kinds := statsKinds(t, restarted.db, testChatID, testUserID); kinds[storage.EventSpamBan] != 1 {
 				t.Fatalf("restart changed the local spam ban count: %v", kinds)
@@ -380,7 +380,7 @@ func createVerdictVote(t *testing.T, b *Bot) storage.SpamVote {
 	if ok, err := b.db.PutSpamVoteOnce(b.runCtx, vote); err != nil || !ok {
 		t.Fatalf("create vote: %v / %v", ok, err)
 	}
-	if ok, err := b.db.UpsertBallot(b.runCtx, vote.ChatID, vote.BotMsgID, 501, true); err != nil || !ok {
+	if ok, err := b.db.UpsertBallot(b.runCtx, vote.ChatID, vote.BotMsgID, 501, true, spamVoteTTL); err != nil || !ok {
 		t.Fatalf("create ballot: %v / %v", ok, err)
 	}
 	return vote
@@ -409,7 +409,10 @@ func TestDirectSpamVerdictReconcilesAfterTelegramSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted, recovered := replyAnchorBot(t, path)
-	recovered.resp["getChatMember"] = `{"status":"kicked","until_date":0,"user":{"id":7}}`
+	recovered.respSeq["getChatMember"] = []string{
+		`{"status":"kicked","until_date":0,"user":{"id":7}}`,
+		`{"status":"member","user":{"id":7}}`,
+	}
 	if pending, err := restarted.db.ListSpamVerdicts(restarted.runCtx); err != nil || len(pending) != 1 || pending[0].Outcome != "" {
 		t.Fatalf("direct intent missing after interrupted write: %+v / %v", pending, err)
 	}
@@ -417,14 +420,40 @@ func TestDirectSpamVerdictReconcilesAfterTelegramSuccess(t *testing.T) {
 		restarted.resumeSpamVerdicts(restarted.runCtx)
 	}
 	bodies := recovered.callBodies("banChatMember")
-	if len(bodies) != 1 || !strings.Contains(bodies[0], `"chat_id":-100200`) || recovered.callCount("getChatMember") != 1 {
-		t.Fatalf("recovery should verify the source and ban only the target: %v / %v", bodies, recovered.callList())
+	checks := recovered.callBodies("getChatMember")
+	if len(checks) != 2 || !strings.Contains(checks[0], `"chat_id":-100100`) || !strings.Contains(checks[1], `"chat_id":-100200`) {
+		t.Fatalf("expected source then target membership checks: %v", checks)
+	}
+	if len(bodies) != 1 || !strings.Contains(bodies[0], `"chat_id":-100200`) {
+		t.Fatalf("recovery should ban only the target: %v", bodies)
 	}
 	if count := statsKinds(t, restarted.db, testChatID, testUserID)[storage.EventSpamBan]; count != 1 {
 		t.Fatalf("recovered direct ban count = %d, want 1", count)
 	}
 	if rows, err := restarted.db.ListSpamVerdicts(restarted.runCtx); err != nil || len(rows) != 0 {
 		t.Fatalf("settled direct verdict remained pending: %+v / %v", rows, err)
+	}
+}
+
+func TestCrossBanSkipsAlreadyBannedUser(t *testing.T) {
+	b, db, fc := newFlowBot(t)
+	const target = -100200
+	serviceableChat(t, b, db, testChatID)
+	serviceableChat(t, b, db, target)
+	v := seedConfirmedCrossBan(t, b, testChatID, target)
+	fc.resp["getChatMember"] = `{"status":"kicked","until_date":0,"user":{"id":7}}`
+	for range 2 {
+		banned, err := b.banEverywhere(b.runCtx, v)
+		if err != nil || len(banned) != 0 {
+			t.Fatalf("existing ban reported as new: %v / %v", banned, err)
+		}
+	}
+	if fc.callCount("getChatMember") != 1 || fc.callCount("banChatMember") != 0 {
+		t.Fatalf("expected one check and no repeat ban: %v", fc.callList())
+	}
+	row, found, err := db.CrossBanTarget(b.runCtx, v.ID, target)
+	if err != nil || !found || row.Status != storage.CrossBanSkipped {
+		t.Fatalf("expected skipped target: %+v / %v", row, err)
 	}
 }
 
@@ -548,5 +577,37 @@ func TestGreetingSpamNotice(t *testing.T) {
 				t.Fatalf("unexpected notice: %s", sent[i])
 			}
 		}
+	}
+}
+
+func TestSpamVerdictMemberLookupErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		apiErr          *telegoapi.Error
+		pending, checks int
+	}{
+		{"missing user", &telegoapi.Error{ErrorCode: 400, Description: "Bad Request: user not found"}, 0, 1},
+		{"forbidden", &telegoapi.Error{ErrorCode: 403}, 0, 1},
+		{"temporary", &telegoapi.Error{ErrorCode: 502}, 1, 2},
+		{"rate limit", spamTestFloodWait(), 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, db, fc := newFlowBot(t)
+			serviceableChat(t, b, db, testChatID)
+			v := acceptTestSpamVerdict(t, b, testChatID)
+			fc.err["getChatMember"] = tc.apiErr
+			b.applySpamVerdict(b.runCtx, v.ID, v.ChatID, v.AuthorID)
+			b.resumeSpamVerdicts(b.runCtx)
+			rows, err := db.ListSpamVerdicts(b.runCtx)
+			if err != nil || len(rows) != tc.pending || fc.callCount("getChatMember") != tc.checks {
+				t.Fatalf("pending=%d calls=%v err=%v", len(rows), fc.callList(), err)
+			}
+			if banned, err := db.IsSpamBanned(b.runCtx, v.AuthorID); err != nil || banned || fc.callCount("banChatMember") != 0 {
+				t.Fatalf("lookup failure penalized author: %v / %v", fc.callList(), err)
+			}
+			if strings.Contains(strings.Join(fc.callBodies("deleteMessage"), ""), `"message_id":110`) {
+				t.Fatal("lookup failure deleted original")
+			}
+		})
 	}
 }

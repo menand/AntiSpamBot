@@ -164,6 +164,38 @@ func spamDistance(a, b []rune, limit int) int {
 	return row[len(a)]
 }
 
+type fuzzySample struct {
+	fingerprint, original string
+	letters               []rune
+	signals               spamSignals
+}
+
+func (b *Bot) fuzzySpamSamples(chatID int64) ([]fuzzySample, error) {
+	b.fuzzyMu.Lock()
+	defer b.fuzzyMu.Unlock()
+	enabled, version, err := b.db.FuzzySpamState(b.runCtx, chatID)
+	if err != nil || !enabled {
+		return nil, err
+	}
+	if b.fuzzySamples != nil && b.fuzzyVersion == version {
+		return b.fuzzySamples, nil
+	}
+	originals, err := b.db.FuzzySpamSamples(b.runCtx)
+	if err != nil {
+		return nil, err
+	}
+	// Сравнения идут вне блокировки, поэтому старый срез не перезаписываем.
+	samples := make([]fuzzySample, 0, len(originals))
+	for fingerprint, original := range originals {
+		letters := spamLetters(original)
+		if len(letters) >= 20 {
+			samples = append(samples, fuzzySample{fingerprint, original, letters, scoreSpam(strings.ToLower(original))})
+		}
+	}
+	b.fuzzySamples, b.fuzzyVersion = samples, version
+	return samples, nil
+}
+
 func (b *Bot) similarSpam(m *telego.Message) string {
 	text := m.Text
 	if text == "" {
@@ -177,7 +209,7 @@ func (b *Bot) similarSpam(m *telego.Message) string {
 	if spamWarning.MatchString(strings.Map(spamCyrillic, lower)) {
 		return ""
 	}
-	samples, err := b.db.FuzzySpamSamples(b.runCtx, m.Chat.ID)
+	samples, err := b.fuzzySpamSamples(m.Chat.ID)
 	if err != nil {
 		b.log.Warn("load fuzzy spam samples", "err", err, "chat", m.Chat.ID)
 		return ""
@@ -187,15 +219,15 @@ func (b *Bot) similarSpam(m *telego.Message) string {
 	}
 	signals := scoreSpam(lower)
 	best := 0.0
-	for fingerprint, original := range samples {
-		other := spamLetters(original)
+	for _, sample := range samples {
+		other := sample.letters
 		shorter, longer := min(len(letters), len(other)), max(len(letters), len(other))
 		if shorter < 20 || shorter*100 < longer*65 {
 			continue
 		}
 		sameTemplate := false
 		if shorter >= 50 && signals.points >= 55 && (signals.job || signals.move) {
-			ref := scoreSpam(strings.ToLower(original))
+			ref := sample.signals
 			sameTemplate = signals.move && ref.move || signals.job && ref.job
 		}
 		threshold := signals.minSimilarity(shorter, sameTemplate)
@@ -210,11 +242,11 @@ func (b *Bot) similarSpam(m *telego.Message) string {
 		// Подставляем только исходный текст. Файл и скрытые ссылки должны совпасть с образцом.
 		candidate := *m
 		if m.Text != "" {
-			candidate.Text = original
+			candidate.Text = sample.original
 		} else {
-			candidate.Caption = original
+			candidate.Caption = sample.original
 		}
-		if spamFingerprint(&candidate) != fingerprint {
+		if spamFingerprint(&candidate) != sample.fingerprint {
 			continue
 		}
 		best = max(best, 100*float64(longer-edits)/float64(longer))

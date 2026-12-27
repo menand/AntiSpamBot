@@ -454,3 +454,45 @@ func TestPassedUsersPage(t *testing.T) {
 		t.Fatalf("page2: %+v", page2)
 	}
 }
+
+func TestCountEventUsersForPasses(t *testing.T) {
+	db := openTest(t)
+	from := time.Now().Truncate(time.Second)
+	until := from.Add(time.Hour)
+	for _, event := range []struct {
+		id   int64
+		kind EventKind
+		at   time.Time
+	}{
+		{1, EventPass, from}, {1, EventPass, from.Add(time.Minute)}, {2, EventKick, from}, {3, EventPass, until},
+	} {
+		if err := db.RecordEvent(t.Context(), -1, event.id, event.kind, event.at, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := db.CountEventUsers(t.Context(), -1, from, until, EventPass); err != nil || n != 1 {
+		t.Fatalf("passed: %d %v", n, err)
+	}
+}
+
+func TestMessageFailureRollsBackCountersAndUpdate(t *testing.T) {
+	db := openTest(t)
+	ctx := t.Context()
+	now := time.Now()
+	if _, err := db.sql.ExecContext(ctx, `CREATE TRIGGER reject_message BEFORE INSERT ON user_activity BEGIN SELECT RAISE(ABORT,'test'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RecordTelegramMessage(ctx, -1, 7, now, 42, 123, true); err == nil {
+		t.Fatal("expected activity failure")
+	}
+	if _, err := db.sql.ExecContext(ctx, "DROP TRIGGER reject_message"); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err := db.RecordTelegramMessage(ctx, -1, 7, now, 42, 123, true); err != nil || rec.MessageCount != 1 {
+		t.Fatalf("retry: %+v %v", rec, err)
+	}
+	stats, err := db.QueryStats(ctx, -1, now.Add(-24*time.Hour), now.Add(24*time.Hour))
+	if err != nil || stats.MsgNewcomer != 1 {
+		t.Fatalf("daily count: %+v %v", stats, err)
+	}
+}

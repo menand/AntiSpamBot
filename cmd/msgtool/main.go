@@ -103,13 +103,6 @@ func main() {
 
 	ctx := context.Background()
 	out := bufio.NewWriter(os.Stdout)
-	// Обычный выход (return из main) обязан сбросить буфер: без defer весь
-	// JSONL на stdout терялся бы молча — fatal успевал допечатать только через
-	// flushOut, а штатный путь (без -limit) вовсе не печатал. fatal дополнительно
-	// дёргает flushOut перед os.Exit (defer пропускается при exit).
-	defer out.Flush() //nolint:errcheck
-	flushOut = func() { _ = out.Flush() }
-
 	enc := json.NewEncoder(out)
 	emit := func(e wireEntry) {
 		if err := enc.Encode(e); err != nil {
@@ -126,6 +119,9 @@ func main() {
 	history.visit(archDir, filter, func(err error) {
 		fmt.Fprintf(os.Stderr, "warn: %v\n", err)
 	}, emit)
+	if err := out.Flush(); err != nil {
+		fatal("flush stdout", err)
+	}
 }
 
 func fromEntry(e archive.Entry, source string) wireEntry {
@@ -181,12 +177,7 @@ func dayInRange(day string, since, until time.Time) bool {
 	return true
 }
 
-// flushOut сбрасывает stdout-буфер; подставляется в main, чтобы fatal успел
-// допечатать накопленное ДО os.Exit (defer пропускается при выходе через exit).
-var flushOut = func() {}
-
 func fatal(what string, err error) {
 	fmt.Fprintf(os.Stderr, "error: %s: %v\n", what, err)
-	flushOut()
 	os.Exit(1)
 }

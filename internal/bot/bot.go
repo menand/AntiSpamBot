@@ -23,7 +23,10 @@ import (
 	"github.com/menand/AntiSpamBot/internal/storage"
 )
 
-const attemptsTTL = 24 * time.Hour
+const (
+	attemptsTTL     = storage.BanAttemptsTTL
+	dbSweepInterval = 12 * time.Hour
+)
 
 // eventRetentionDays — сколько дней хранить события воронки: таблица events
 // до сих пор росла вечно, а единственное соединение SQLite делало каждый
@@ -45,6 +48,7 @@ type Bot struct {
 	me             *telego.User
 	runCtx         context.Context
 	restoredTimers []func()
+	pollReady      chan struct{}
 	startedAt      time.Time
 	version        string
 
@@ -83,12 +87,16 @@ type Bot struct {
 	groqc          llmClassifier
 	gemic          llmClassifier
 	gigac          llmClassifier
+	fuzzyMu        sync.Mutex
+	fuzzyVersion   int64
+	fuzzySamples   []fuzzySample
 	spamMu         sync.Mutex
 	spamSampleWake chan struct{}
 	// Наличие ключа означает активную проверку профиля или сообщения.
 	// В срезе только ожидающие сообщения в порядке поступления.
 	spamInflight map[chatUser][]*queuedSpamMessage
 	rights       memberRightsQueue
+	fullUnbanMu  sync.Mutex
 	// Кэш флага и контекста ИИ-проверок чата. Выключение отменяет
 	// текущий контекст, включая запасные попытки цепочки провайдеров.
 	spamGateMu    sync.Mutex
@@ -226,6 +234,15 @@ func (b *Bot) Run(parent context.Context) error {
 	}
 	b.me = &telego.User{ID: me.ID, IsBot: me.IsBot, FirstName: me.FirstName, Username: me.Username}
 
+	// Восстановление прав и таймеров начинается раньше первого getUpdates.
+	_, departures, err := db.HandledTelegramUpdates(ctx, b.me.ID)
+	if err != nil {
+		return fmt.Errorf("restore chat departures: %w", err)
+	}
+	for _, chatID := range departures {
+		b.setApprovalCache(chatID, false)
+	}
+
 	muteRestoreCtx, cancelMuteRestore := context.WithTimeout(ctx, 30*time.Second)
 	b.reconcileManualMutes(muteRestoreCtx)
 	cancelMuteRestore()
@@ -234,6 +251,8 @@ func (b *Bot) Run(parent context.Context) error {
 	b.reconcilePunishments(punishRestoreCtx)
 	cancelPunishRestore()
 	b.restoredTimers = make([]func(), 0)
+	b.pollReady = make(chan struct{})
+	b.onPollReady(func() { close(b.pollReady) })
 	restored, err := b.retryPendingRestore(ctx, "captchas", b.restorePending)
 	if err != nil {
 		return err
@@ -513,6 +532,19 @@ func (b *Bot) startRestoredTimers() {
 	b.restoredTimers = nil
 }
 
+// Пока не разобраны накопленные chat_member, в очереди могут быть более свежие баны.
+func (b *Bot) waitForPoll(ctx context.Context) error {
+	if b.pollReady == nil {
+		return nil
+	}
+	select {
+	case <-b.pollReady:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (b *Bot) restorePending(ctx context.Context) (int, error) {
 	rows, err := b.db.LoadAllPending(ctx)
 	if err != nil {
@@ -653,7 +685,7 @@ func (b *Bot) notifyOwners(ctx context.Context, text string) {
 }
 
 func (b *Bot) attemptsSweepLoop(ctx context.Context) {
-	t := time.NewTicker(attemptsTTL / 2)
+	t := time.NewTicker(dbSweepInterval)
 	defer t.Stop()
 	quarantineRetry := time.NewTicker(quarantineReconcileInterval)
 	defer quarantineRetry.Stop()

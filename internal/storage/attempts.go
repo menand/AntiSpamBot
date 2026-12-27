@@ -8,6 +8,11 @@ import (
 	"time"
 )
 
+const (
+	BanAttemptsTTL   = 24 * time.Hour
+	publicCaptchaTTL = 30 * 24 * time.Hour
+)
+
 // IncrementAttempt возвращает новое значение счётчика. Если последнее
 // обновление старше ttl, счётчик сбрасывается в 1.
 func (d *DB) IncrementAttempt(ctx context.Context, chatID, userID int64, ttl time.Duration) (int, error) {
@@ -54,10 +59,15 @@ func incrementAttempt(ctx context.Context, tx *sql.Tx, chatID, userID int64, ttl
 	return newCount, nil
 }
 
-// AttemptCount возвращает текущее значение счётчика провалов БЕЗ инкремента:
-// 0 — записи нет или она старше ttl. Читающая половина IncrementAttempt —
-// тесты сверяют им лестницу попыток (продовый путь читает счётчик только
-// через IncrementAttempt).
+func (d *DB) NeedsPublicCaptcha(ctx context.Context, chatID, userID int64) (bool, error) {
+	var public bool
+	err := d.sql.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM attempts WHERE chat_id = ? AND user_id = ? AND public_captcha_until > ?
+	)`, chatID, userID, time.Now().Unix()).Scan(&public)
+	return public, err
+}
+
+// AttemptCount возвращает 0, если записи нет или она старше ttl.
 func (d *DB) AttemptCount(ctx context.Context, chatID, userID int64, ttl time.Duration) (int, error) {
 	var count int
 	var updated int64
@@ -86,11 +96,11 @@ func (d *DB) ResetAttempts(ctx context.Context, chatID, userID int64) error {
 	return nil
 }
 
-// SweepAttempts удаляет записи старше ttl. Безопасно вызывать периодически.
+// Строка нужна до истечения обоих сроков, даже если счётчик бана уже обнулился.
 func (d *DB) SweepAttempts(ctx context.Context, ttl time.Duration) error {
-	cutoff := time.Now().Add(-ttl).Unix()
+	now := time.Now()
 	_, err := d.sql.ExecContext(ctx,
-		`DELETE FROM attempts WHERE updated_at < ?`, cutoff)
+		`DELETE FROM attempts WHERE updated_at < ? AND public_captcha_until <= ?`, now.Add(-ttl).Unix(), now.Unix())
 	if err != nil {
 		return fmt.Errorf("sweep attempts: %w", err)
 	}

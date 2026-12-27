@@ -716,22 +716,31 @@ func TestNotifySpamSuspicionLinksMessages(t *testing.T) {
 func TestOwnerDMSpamVoteResolvesGroupVote(t *testing.T) {
 	const botMsgID, targetMsgID, dmMsgID = 99, 700, 555
 	for _, tc := range []struct {
-		name, data string
-		ban        bool
+		name, data   string
+		ban, changed bool
 	}{
-		{"spam", "sv:1:99", true},
-		{"not spam", "sv:0:99", false},
+		{"spam", "sv:1:99", true, false},
+		{"edited forward", "sv:1:99", true, true},
+		{"not spam", "sv:0:99", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, db, fc := setupOwnerDMReply(t)
 			ctx := b.runCtx
+			msg := telego.Message{MessageID: targetMsgID, Chat: telego.Chat{ID: testChatID, Type: "supergroup"}, From: &telego.User{ID: testUserID}, Text: "original"}
 			if err := db.PutSpamVote(ctx, storage.SpamVote{
 				ChatID: testChatID, BotMsgID: botMsgID, TargetMsgID: targetMsgID, AuthorID: testUserID, CreatedAt: time.Now(),
-				Fingerprint: "dm-sample", SamplePreview: "preview",
+				Fingerprint: spamFingerprint(&msg), SamplePreview: "preview",
 			}); err != nil {
 				t.Fatal(err)
 			}
-			b.linkOwnerDMSource(ownerDMOwnerID, dmMsgID, testChatID, 0, targetMsgID, false)
+			if err := db.SetSpamNotify(ctx, ownerDMOwnerID, true); err != nil {
+				t.Fatal(err)
+			}
+			fc.resp["forwardMessage"] = `{"message_id":777,"text":"original"}`
+			if tc.changed {
+				fc.resp["forwardMessage"] = `{"message_id":777,"text":"changed"}`
+			}
+			b.notifySpamSuspicion(msg, "test", botMsgID)
 			b.linkOwnerDMSource(ownerDMOwnerID, dmMsgID+1, testChatID, 0, targetMsgID+1, false)
 			query := telego.CallbackQuery{
 				ID: "q", From: telego.User{ID: ownerDMOwnerID}, Data: tc.data,
@@ -766,7 +775,7 @@ func TestOwnerDMSpamVoteResolvesGroupVote(t *testing.T) {
 			if _, found, err := db.GetSpamVote(ctx, testChatID, botMsgID); err != nil || found {
 				t.Fatalf("the original vote must close: found=%v err=%v", found, err)
 			}
-			if known, err := db.TrackSpamMessage(ctx, -2, 77, 1, "dm-sample"); err != nil || known != tc.ban {
+			if known, err := db.TrackSpamMessage(ctx, -2, 77, 1, spamFingerprint(&msg)); err != nil || known != (tc.ban && !tc.changed) {
 				t.Fatalf("owner DM approval: known=%v err=%v", known, err)
 			}
 			if got := fc.callCount("banChatMember"); got != boolInt(tc.ban) {

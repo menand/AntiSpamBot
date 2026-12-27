@@ -36,8 +36,14 @@ func (b *Bot) beginPunishment(ctx context.Context, chatID, userID int64,
 func (b *Bot) decideAutomaticPunishment(ctx context.Context, chatID, userID int64,
 	reason, detail string,
 ) (storage.PendingPunishment, storage.EventKind, error) {
-	p := storage.PendingPunishment{
-		ChatID: chatID, UserID: userID, Generation: rand.Text(), Reason: reason, Detail: detail,
+	p, exists, err := b.db.GetPunishment(ctx, chatID, userID)
+	if err != nil {
+		return p, "", err
+	}
+	if !exists {
+		p = storage.PendingPunishment{ChatID: chatID, UserID: userID, Generation: rand.Text(), Reason: reason, Detail: detail}
+	} else if time.Now().UnixMilli() < p.RetryNotBefore {
+		return p, "", fmt.Errorf("punishment retry pending")
 	}
 	member, err := b.api.GetChatMember(ctx, &telego.GetChatMemberParams{ChatID: tu.ID(chatID), UserID: userID})
 	if err != nil {
@@ -45,6 +51,9 @@ func (b *Bot) decideAutomaticPunishment(ctx context.Context, chatID, userID int6
 		// попытку до подтверждения членства и роли.
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
+		if until, limited := spamBanRetryAt(err); limited {
+			p.RetryNotBefore = until.UnixMilli()
+		}
 		savedErr := b.db.DeferPunishment(saveCtx, p)
 		return p, "", errors.Join(err, savedErr)
 	}
@@ -81,7 +90,18 @@ func (b *Bot) closeCheckWithoutPunishment(ctx context.Context, chatID, userID in
 
 // advancePunishment вызывается из очереди прав участника. При восстановлении
 // принадлежность временного бана подтверждает его точный серверный срок.
-func (b *Bot) advancePunishment(ctx context.Context, p storage.PendingPunishment, recovering bool) (storage.EventKind, error) {
+func (b *Bot) advancePunishment(ctx context.Context, p storage.PendingPunishment, recovering bool) (result storage.EventKind, err error) {
+	if time.Now().UnixMilli() < p.RetryNotBefore {
+		return "", fmt.Errorf("punishment retry pending")
+	}
+	defer func() {
+		if until, limited := spamBanRetryAt(err); limited {
+			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			p.RetryNotBefore = until.UnixMilli()
+			err = errors.Join(err, b.db.DeferPunishment(saveCtx, p))
+		}
+	}()
 	chatID, userID := p.ChatID, p.UserID
 	manual := p.Kind == storage.EventKick && p.Attempt == 0
 	if !manual {
@@ -181,7 +201,7 @@ func (b *Bot) advancePunishment(ctx context.Context, p storage.PendingPunishment
 				return b.finishPunishment(ctx, p, "")
 			}
 		}
-		if err := b.unban(ctx, chatID, userID); err != nil {
+		if err := b.unban(ctx, chatID, userID, isFloodWait); err != nil {
 			return "", err
 		}
 	}
@@ -195,14 +215,14 @@ func (b *Bot) banForKick(ctx context.Context, p storage.PendingPunishment) error
 	if p.Attempt == 0 {
 		backoffs = tgBackoffs
 	}
-	return retryWith(ctx, backoffs, func() error {
+	return retryWithStop(ctx, backoffs, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		return b.api.BanChatMember(ctx, &telego.BanChatMemberParams{
 			ChatID: tu.ID(p.ChatID), UserID: p.UserID, UntilDate: p.BanUntil, RevokeMessages: p.Attempt == 0,
 		})
-	})
+	}, isFloodWait)
 }
 
 func (b *Bot) finishPunishment(ctx context.Context, p storage.PendingPunishment, kind storage.EventKind) (storage.EventKind, error) {
@@ -251,6 +271,9 @@ func (b *Bot) reconcilePunishment(ctx context.Context, saved storage.PendingPuni
 	p, exists, err := b.db.GetPunishment(ctx, saved.ChatID, saved.UserID)
 	if err != nil || !exists || p.Generation != saved.Generation {
 		return err
+	}
+	if time.Now().UnixMilli() < p.RetryNotBefore {
+		return nil
 	}
 	var kind storage.EventKind
 	if p.Kind == "" {

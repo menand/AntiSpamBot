@@ -209,7 +209,7 @@ func (d *DB) PutPendingReply(ctx context.Context, r PendingReply) error {
 			expires_at = excluded.expires_at,
 			stage = excluded.stage,
 			thread_id = excluded.thread_id,
-			greeting_msg_id = excluded.greeting_msg_id,
+			greeting_msg_id = excluded.greeting_msg_id, spam_verdict_id = NULL,
 			welcome_claimed = 0,
 			suspended = 0
 	`, r.ChatID, r.UserID, r.ExpiresAt.Unix(), r.Stage, r.ThreadID, r.GreetingMsgID)
@@ -269,7 +269,7 @@ func (d *DB) DeletePendingReplyIf(ctx context.Context, chatID, userID int64, sta
 // FinishReplyAnswer also covers the next stage while its reminder is being sent.
 func (d *DB) FinishReplyAnswer(ctx context.Context, chatID, userID int64, stage, greetingID int) error {
 	return d.finishPendingCheck(ctx, chatID, userID, EventPass,
-		`DELETE FROM pending_replies WHERE chat_id = ? AND user_id = ? AND suspended = 0
+		`DELETE FROM pending_replies WHERE chat_id = ? AND user_id = ? AND suspended = 0 AND spam_verdict_id IS NULL
 		AND ((stage = ? AND (greeting_msg_id = ? OR greeting_msg_id = 0))
 			OR (stage = ? AND greeting_msg_id = 0 AND ? = 0))`,
 		stage, greetingID, stage+1, greetingID)
@@ -300,9 +300,24 @@ func (d *DB) DeletePendingRepliesChat(ctx context.Context, chatID int64) error {
 	return nil
 }
 
+// ReleaseReplySpam возвращает карточку только после окончательного отказа.
+func (d *DB) ReleaseReplySpam(ctx context.Context, verdictID int64, deadline time.Time) (PendingReply, bool, error) {
+	var r PendingReply
+	var expiry int64
+	err := d.sql.QueryRowContext(ctx, `UPDATE pending_replies SET spam_verdict_id = NULL, expires_at = max(expires_at, ?)
+		WHERE spam_verdict_id = ? AND suspended = 0
+		RETURNING chat_id, user_id, expires_at, stage, thread_id, greeting_msg_id`, deadline.Unix(), verdictID).
+		Scan(&r.ChatID, &r.UserID, &expiry, &r.Stage, &r.ThreadID, &r.GreetingMsgID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, false, nil
+	}
+	r.ExpiresAt = time.Unix(expiry, 0)
+	return r, err == nil, err
+}
+
 func (d *DB) LoadAllPendingReplies(ctx context.Context) ([]PendingReply, error) {
 	rows, err := d.sql.QueryContext(ctx,
-		`SELECT chat_id, user_id, expires_at, stage, thread_id, suspended, greeting_msg_id, welcome_claimed FROM pending_replies`)
+		`SELECT chat_id, user_id, expires_at, stage, thread_id, suspended, greeting_msg_id, welcome_claimed FROM pending_replies WHERE spam_verdict_id IS NULL`)
 	if err != nil {
 		return nil, fmt.Errorf("load pending replies: %w", err)
 	}
