@@ -28,13 +28,13 @@ import (
 
 const (
 	defaultOAuthEndpoint = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
-	defaultChatEndpoint  = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
+	defaultChatEndpoint  = "https://api.giga.chat/v1/chat/completions"
 
 	// DefaultScope — персональный аккаунт (бесплатные токены).
 	DefaultScope = "GIGACHAT_API_PERS"
-	// DefaultModel — Lite-модель; для бинарной классификации спама хватает.
+	// DefaultModel — быстрая модель; для бинарной классификации спама хватает.
 	// Переопределяется env GIGACHAT_MODEL.
-	DefaultModel = "GigaChat"
+	DefaultModel = "GigaChat-3-Lightning"
 
 	// tokenSafetyMargin — обновляем access_token чуть раньше его expires_at,
 	// чтобы не поймать 401 на границе 30-минутного окна.

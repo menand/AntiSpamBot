@@ -95,9 +95,11 @@ func NewCloudflare(account, token, model string) *Client {
 	return newClient("cloudflare", "https://api.cloudflare.com/client/v4/accounts/"+account+"/ai/v1/chat/completions", token, model, 512)
 }
 
+const zaiFlashModel = "glm-4.5-flash"
+
 func NewZAI(key, model string) *Client {
 	if model == "" {
-		model = "glm-4.5-flash"
+		model = zaiFlashModel
 	}
 	return newClient("zai", "https://api.z.ai/api/paas/v4/chat/completions", key, model, 512)
 }
@@ -109,9 +111,11 @@ func NewVercel(key, model string) *Client {
 	return newClient("vercel", "https://ai-gateway.vercel.sh/v1/chat/completions", key, model, 512)
 }
 
+const openRouterModel = "nvidia/nemotron-3.5-lightning:free"
+
 func NewOpenRouter(key, model string) *Client {
 	if model == "" {
-		model = "openrouter/free"
+		model = openRouterModel
 	}
 	return newClient("openrouter", "https://openrouter.ai/api/v1/chat/completions", key, model, 512)
 }
@@ -135,10 +139,12 @@ func (c *Client) Enabled() bool { return c != nil && c.apiKey != "" }
 func (c *Client) Model() string { return c.model }
 
 type chatRequest struct {
-	Model       string        `json:"model"`
-	Temperature float64       `json:"temperature"`
-	MaxTokens   int           `json:"max_tokens"`
-	Messages    []chatMessage `json:"messages"`
+	Thinking    map[string]string `json:"thinking,omitempty"`
+	Reasoning   map[string]bool   `json:"reasoning,omitempty"`
+	Model       string            `json:"model"`
+	Temperature float64           `json:"temperature"`
+	MaxTokens   int               `json:"max_tokens"`
+	Messages    []chatMessage     `json:"messages"`
 }
 
 type chatMessage struct {
@@ -165,7 +171,7 @@ func (c *Client) IsSpam(ctx context.Context, facts string) (bool, error) {
 // сообщений и профиль-чек различаются только промптом) и возвращает
 // бинарный вердикт: true = спам.
 func (c *Client) Classify(ctx context.Context, system, facts string) (bool, error) {
-	body, err := json.Marshal(chatRequest{
+	payload := chatRequest{
 		Model:       c.model,
 		Temperature: 0,
 		MaxTokens:   c.maxTokens,
@@ -173,7 +179,15 @@ func (c *Client) Classify(ctx context.Context, system, facts string) (bool, erro
 			{Role: "system", Content: system},
 			{Role: "user", Content: facts},
 		},
-	})
+	}
+	// Nemotron может потратить все 512 токенов на рассуждения и вернуть пустой ответ.
+	if c.provider == "openrouter" && c.model == openRouterModel {
+		payload.Reasoning = map[string]bool{"enabled": false}
+	}
+	if c.provider == "zai" && c.model == zaiFlashModel {
+		payload.Thinking = map[string]string{"type": "disabled"}
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return false, fmt.Errorf("marshal %s request: %w", c.provider, err)
 	}
