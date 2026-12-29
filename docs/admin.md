@@ -70,8 +70,9 @@
 Через три часа после запуска и далее каждые три часа бот параллельно проверяет провайдеров цепочки на синтетическом сообщении. Это расходует квоту (8 запросов в сутки на каждый включённый сервис при непрерывной работе). При ошибке двух или более сервисов бот пишет в ЛС владельцам из `OWNER_IDS`. Провайдеры без ключа в число отказов не входят. Для каждого владельца действует лимит одной попытки уведомления за 24 часа, который сохраняется в SQLite после перезапуска. Ручная проверка не рассылает предупреждения.
 
 - [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/) требует `CLOUDFLARE_ACCOUNT_ID` (32 шестнадцатеричных символа) и `CLOUDFLARE_API_TOKEN` с доступом к Workers AI. Укажите оба значения или оставьте оба пустыми. По умолчанию `CLOUDFLARE_MODEL=@cf/qwen/qwen3.8-27b`.
-- [OpenRouter](https://openrouter.ai/openrouter/free) использует `OPENROUTER_API_KEY`. По умолчанию `OPENROUTER_MODEL=openrouter/free` выбирает доступную бесплатную модель, поэтому исполнитель и качество могут меняться. Можно указать конкретный ID с суффиксом `:free`. Платные модели могут расходовать баланс.
-- [Z.AI](https://docs.z.ai/guides/overview/pricing) использует `ZAI_API_KEY` и `ZAI_MODEL=glm-4.5-flash`.
+- [GigaChat](https://developers.sber.ru/docs/ru/gigachat/api/reference/rest/gigachat-api) использует `GIGACHAT_AUTH_KEY` и по умолчанию `GIGACHAT_MODEL=GigaChat-3-Lightning`. Если в окружении задано старое имя `GigaChat`, замените его на `GigaChat-3-Lightning`.
+- [OpenRouter](https://openrouter.ai/) использует `OPENROUTER_API_KEY`. По умолчанию бот запрашивает `OPENROUTER_MODEL=nvidia/nemotron-3.5-lightning:free` и отключает рассуждения для этой модели. Явное значение `openrouter/free` сохраняет автоматический выбор модели. Платные модели могут расходовать баланс.
+- [Z.AI](https://docs.z.ai/guides/overview/pricing) использует `ZAI_API_KEY` и по умолчанию `ZAI_MODEL=glm-4.5-flash`. Для этой модели бот отключает рассуждения, чтобы ускорить ответ.
 - [Vercel](https://vercel.com/ai-gateway/models?freeTier=true) использует `VERCEL_AI_API_KEY` и `VERCEL_AI_MODEL=nvidia/nemotron-3.5-lightning-free`. Используйте ключ AI Gateway. При смене модели проверьте стоимость и доступность на бесплатном тарифе.
 
 ### Повторный спам

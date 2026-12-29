@@ -188,8 +188,11 @@ func TestDisabledWithoutKey(t *testing.T) {
 
 func TestDefaults(t *testing.T) {
 	c := New("k", "", "", "p")
-	if c.scope != DefaultScope || c.model != DefaultModel {
+	if c.scope != DefaultScope || c.model != "GigaChat-3-Lightning" {
 		t.Fatalf("defaults not applied: scope=%q model=%q", c.scope, c.model)
+	}
+	if c.chatEndpoint != "https://api.giga.chat/v1/chat/completions" {
+		t.Errorf("chat endpoint = %q", c.chatEndpoint)
 	}
 	if got := New("k", "S", "M", "p"); got.scope != "S" || got.model != "M" {
 		t.Fatalf("overrides not applied: %q %q", got.scope, got.model)

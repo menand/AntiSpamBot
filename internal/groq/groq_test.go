@@ -150,8 +150,9 @@ func TestExtraProviders(t *testing.T) {
 	}{
 		{NewCloudflare("account", "token", ""), "https://api.cloudflare.com/client/v4/accounts/account/ai/v1/chat/completions", "@cf/qwen/qwen3.8-27b"},
 		{NewZAI("token", ""), "https://api.z.ai/api/paas/v4/chat/completions", "glm-4.5-flash"},
+		{NewZAI("token", "custom"), "https://api.z.ai/api/paas/v4/chat/completions", "custom"},
 		{NewVercel("token", ""), "https://ai-gateway.vercel.sh/v1/chat/completions", "nvidia/nemotron-3.5-lightning-free"},
-		{NewOpenRouter("token", ""), "https://openrouter.ai/api/v1/chat/completions", "openrouter/free"},
+		{NewOpenRouter("token", ""), "https://openrouter.ai/api/v1/chat/completions", "nvidia/nemotron-3.5-lightning:free"},
 	} {
 		t.Run(tc.c.provider, func(t *testing.T) {
 			if !tc.c.Enabled() || tc.c.endpoint != tc.url || tc.c.Model() != tc.model {
@@ -161,6 +162,20 @@ func TestExtraProviders(t *testing.T) {
 				var req chatRequest
 				if r.Header.Get("Authorization") != "Bearer token" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != tc.model || len(req.Messages) != 2 || req.Messages[0].Content != ProfileSystemPrompt {
 					t.Error("wrong request")
+				}
+				if tc.c.provider == "zai" && tc.model == "glm-4.5-flash" {
+					if req.Thinking["type"] != "disabled" {
+						t.Error("expected thinking.type=disabled")
+					}
+				} else if req.Thinking != nil {
+					t.Error("unexpected thinking parameter")
+				}
+				if tc.c.provider == "openrouter" {
+					if enabled, ok := req.Reasoning["enabled"]; !ok || enabled {
+						t.Error("expected reasoning.enabled=false")
+					}
+				} else if req.Reasoning != nil {
+					t.Error("unexpected reasoning parameter")
 				}
 				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"OK"}}]}`))
 			}))
