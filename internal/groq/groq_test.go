@@ -152,6 +152,7 @@ func TestExtraProviders(t *testing.T) {
 		{NewZAI("token", ""), "https://api.z.ai/api/paas/v4/chat/completions", "glm-4.5-flash"},
 		{NewZAI("token", "custom"), "https://api.z.ai/api/paas/v4/chat/completions", "custom"},
 		{NewVercel("token", ""), "https://ai-gateway.vercel.sh/v1/chat/completions", "nvidia/nemotron-3.5-lightning-free"},
+		{NewVercel("token", "recursive/flint-v1.1"), "https://ai-gateway.vercel.sh/v1/chat/completions", "recursive/flint-v1.1"},
 		{NewOpenRouter("token", ""), "https://openrouter.ai/api/v1/chat/completions", "nvidia/nemotron-3.5-lightning:free"},
 	} {
 		t.Run(tc.c.provider, func(t *testing.T) {
@@ -170,7 +171,7 @@ func TestExtraProviders(t *testing.T) {
 				} else if req.Thinking != nil {
 					t.Error("unexpected thinking parameter")
 				}
-				if tc.c.provider == "openrouter" {
+				if tc.c.provider == "openrouter" || tc.model == "nvidia/nemotron-3.5-lightning-free" {
 					if enabled, ok := req.Reasoning["enabled"]; !ok || enabled {
 						t.Error("expected reasoning.enabled=false")
 					}
