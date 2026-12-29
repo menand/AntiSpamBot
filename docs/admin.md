@@ -73,7 +73,7 @@
 - [GigaChat](https://developers.sber.ru/docs/ru/gigachat/api/reference/rest/gigachat-api) использует `GIGACHAT_AUTH_KEY` и по умолчанию `GIGACHAT_MODEL=GigaChat-3-Lightning`. Если в окружении задано старое имя `GigaChat`, замените его на `GigaChat-3-Lightning`.
 - [OpenRouter](https://openrouter.ai/) использует `OPENROUTER_API_KEY`. По умолчанию бот запрашивает `OPENROUTER_MODEL=nvidia/nemotron-3.5-lightning:free` и отключает рассуждения для этой модели. Явное значение `openrouter/free` сохраняет автоматический выбор модели. Платные модели могут расходовать баланс.
 - [Z.AI](https://docs.z.ai/guides/overview/pricing) использует `ZAI_API_KEY` и по умолчанию `ZAI_MODEL=glm-4.5-flash`. Для этой модели бот отключает рассуждения, чтобы ускорить ответ.
-- [Vercel](https://vercel.com/ai-gateway/models?freeTier=true) использует `VERCEL_AI_API_KEY` и `VERCEL_AI_MODEL=nvidia/nemotron-3.5-lightning-free`. Используйте ключ AI Gateway. При смене модели проверьте стоимость и доступность на бесплатном тарифе.
+- [Vercel AI Gateway](https://vercel.com/ai-gateway/models/nvidia/nemotron-3.5-lightning-free) использует `VERCEL_AI_API_KEY` и по умолчанию `VERCEL_AI_MODEL=nvidia/nemotron-3.5-lightning-free`. Для этой модели бот отключает рассуждения. Провайдер может сохранять запросы и ответы для улучшения модели. При смене модели проверьте стоимость и доступность на бесплатном тарифе.
 
 ### Повторный спам
 

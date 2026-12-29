@@ -104,9 +104,11 @@ func NewZAI(key, model string) *Client {
 	return newClient("zai", "https://api.z.ai/api/paas/v4/chat/completions", key, model, 512)
 }
 
+const vercelModel = "nvidia/nemotron-3.5-lightning-free"
+
 func NewVercel(key, model string) *Client {
 	if model == "" {
-		model = "nvidia/nemotron-3.5-lightning-free"
+		model = vercelModel
 	}
 	return newClient("vercel", "https://ai-gateway.vercel.sh/v1/chat/completions", key, model, 512)
 }
@@ -181,7 +183,8 @@ func (c *Client) Classify(ctx context.Context, system, facts string) (bool, erro
 		},
 	}
 	// Nemotron может потратить все 512 токенов на рассуждения и вернуть пустой ответ.
-	if c.provider == "openrouter" && c.model == openRouterModel {
+	if (c.provider == "openrouter" && c.model == openRouterModel) ||
+		(c.provider == "vercel" && c.model == vercelModel) {
 		payload.Reasoning = map[string]bool{"enabled": false}
 	}
 	if c.provider == "zai" && c.model == zaiFlashModel {
