@@ -146,6 +146,7 @@ func (b *Bot) restoredReplyUserDeparted(ctx context.Context, row storage.Pending
 		b.log.Warn("delete expired pending reply of departed user", "err", err)
 	}
 	b.recordLeftEvent(ctx, row.ChatID, row.UserID, "left while offline")
+	b.deleteReplyAnchor(ctx, row.ChatID, row.UserID, row.GreetingMsgID)
 	b.log.Info("expired reply wait closed — user left while offline",
 		"chat", row.ChatID, "user", row.UserID)
 	return true

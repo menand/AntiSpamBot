@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,75 @@ import (
 
 	"github.com/menand/AntiSpamBot/internal/storage"
 )
+
+func TestReplyGreetingOnDeparture(t *testing.T) {
+	for _, tc := range []struct {
+		status string
+		stage  int
+		actor  telego.User
+		left   int
+	}{
+		{"left", 1, telego.User{ID: testUserID}, 1},
+		{"kicked", 2, leftActor, 1},
+		{"kicked", 3, telego.User{ID: testBotID}, 0},
+	} {
+		t.Run(fmt.Sprintf("%s/stage%d", tc.status, tc.stage), func(t *testing.T) {
+			b, db, fc := newFlowBot(t)
+			ctx := b.runCtx
+			serviceableChat(t, b, db, testChatID)
+			expires := time.Now().Add(time.Minute)
+			if err := db.PutPendingReply(ctx, storage.PendingReply{
+				ChatID: testChatID, UserID: testUserID, Stage: tc.stage, ExpiresAt: expires,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			p := b.replies.Put(testChatID, testUserID, expires, 0, tc.stage, 0)
+			if !b.bindReplyGreeting(ctx, p, 501, time.Minute) {
+				t.Fatal("bind greeting")
+			}
+			upd := memberUpdate(testChatID, tc.actor, telego.User{ID: testUserID}, "member", tc.status)
+			for range 2 {
+				if err := b.handleChatMember(nil, upd); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var deletion telego.DeleteMessageParams
+			if bodies := fc.callBodies("deleteMessage"); len(bodies) != 1 ||
+				json.Unmarshal([]byte(bodies[0]), &deletion) != nil || deletion.MessageID != 501 || deletion.ChatID.ID != testChatID {
+				t.Fatalf("want only the pending greeting deleted once, got %v", bodies)
+			}
+			if _, ok, err := db.GetGreetingMsg(ctx, testChatID, testUserID); err != nil || ok {
+				t.Fatalf("stale greeting: %v / %v", ok, err)
+			}
+			if rows, err := db.LoadAllPendingReplies(ctx); err != nil || len(rows) != 0 {
+				t.Fatalf("pending replies after departure: %v / %v", rows, err)
+			}
+			if k := statsKinds(t, db, testChatID, testUserID); k[storage.EventLeft] != tc.left || k[storage.EventPass] != 0 {
+				t.Fatalf("unexpected events: %v", k)
+			}
+		})
+	}
+}
+
+func TestDeparturePreservesNewerGreeting(t *testing.T) {
+	b, db, fc := newFlowBot(t)
+	serviceableChat(t, b, db, testChatID)
+	b.replies.Put(testChatID, testUserID, time.Now().Add(time.Minute), 0, 1, 501)
+	// В общей записи уже другое приветствие, старая проверка знает только своё.
+	if err := db.PutGreeting(b.runCtx, testChatID, testUserID, 502, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	upd := memberUpdate(testChatID, leftActor, telego.User{ID: testUserID}, "member", "left")
+	if err := b.handleChatMember(nil, upd); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok, err := db.GetGreetingMsg(b.runCtx, testChatID, testUserID); err != nil || !ok || id != 502 {
+		t.Fatalf("new greeting lost: %d / %v / %v", id, ok, err)
+	}
+	if bodies := fc.callBodies("deleteMessage"); len(bodies) != 1 || !strings.Contains(bodies[0], `"message_id":501`) {
+		t.Fatalf("wrong greeting deleted: %v", bodies)
+	}
+}
 
 func TestReplyAnswerSurvivesShutdownWhileRemovingButtons(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reply.db")

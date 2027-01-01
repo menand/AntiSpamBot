@@ -218,10 +218,12 @@ func (b *Bot) replyWaitMiddleware(m *telego.Message) (bool, error) {
 // иначе юзер навсегда зависнет в «В процессе» — пасс при reply-check пишется
 // только в replyWaitSatisfied, то есть после снятия его уже никто не запишет.
 func (b *Bot) cancelReplyWait(chatID, userID int64) bool {
-	return b.cancelReplyWaitIf(chatID, userID, nil)
+	return b.cancelReplyWaitIf(chatID, userID, nil) != nil
 }
 
-func (b *Bot) cancelReplyWaitIf(chatID, userID int64, expected *replyPending) bool {
+// Возвращаем именно изъятое ожидание: при повторном входе в greetings
+// уже может быть записано другое сообщение.
+func (b *Bot) cancelReplyWaitIf(chatID, userID int64, expected *replyPending) *replyPending {
 	if p, ok := b.replies.TakeMatch(chatID, userID, func(live *replyPending) bool {
 		return expected == nil || live == expected
 	}); ok {
@@ -233,9 +235,9 @@ func (b *Bot) cancelReplyWaitIf(chatID, userID int64, expected *replyPending) bo
 		if err := b.db.DeletePendingReplyIf(ctx, chatID, userID, p.Stage); err != nil {
 			b.log.Warn("delete pending reply on cancel", "err", err, "chat", chatID, "user", userID)
 		}
-		return true
+		return p
 	}
-	return false
+	return nil
 }
 
 // disarmReplyWaits снимает ВСЕ живые ожидания ответа чата разом (смена режима

@@ -274,14 +274,20 @@ func TestRestoreRepliesServiceabilityAndLiveness(t *testing.T) {
 		fc.resp["getChatMember"] =
 			`{"status":"left","user":{"id":7,"is_bot":false,"first_name":"Юзер"}}`
 		if err := db.PutPendingReply(ctx, storage.PendingReply{
-			ChatID: testChatID, UserID: testUserID, ExpiresAt: time.Now().Add(-time.Hour),
+			ChatID: testChatID, UserID: testUserID, ExpiresAt: time.Now().Add(-time.Hour), GreetingMsgID: 508,
 		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.PutGreeting(ctx, testChatID, testUserID, 508, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 
 		n, err := b.restorePendingReplies(ctx)
 		if err != nil || n != 0 {
 			t.Fatalf("departed user must not be armed, restored = %d err=%v", n, err)
+		}
+		if _, ok, err := db.GetGreetingMsg(ctx, testChatID, testUserID); err != nil || ok || fc.callCount("deleteMessage") != 1 {
+			t.Fatalf("departed user's greeting survived restart: %v / %v / %v", ok, err, fc.callList())
 		}
 		waitFor(t, func() bool {
 			k := statsKinds(t, db, testChatID, testUserID)
