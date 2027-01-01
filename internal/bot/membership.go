@@ -248,10 +248,13 @@ func (b *Bot) handleChatMember(ctx *th.Context, update telego.Update) error {
 		// ничего сам. Свои события не дублируем: бот-инициаторы (бот-кик,
 		// replyWaitLoop, /kick, /ban, вердикт антиспама) уже записали
 		// своё (botOrigin), а их Take снимает ожидание до нашей ветки.
-		if b.cancelReplyWait(upd.Chat.ID, user.ID) && !botOrigin {
-			if err := b.db.RecordEvent(b.runCtx, upd.Chat.ID, user.ID, storage.EventLeft, time.Now(), ""); err != nil {
-				b.log.Warn("record left event (reply wait)", "err", err)
+		if wait := b.cancelReplyWaitIf(upd.Chat.ID, user.ID, nil); wait != nil {
+			ctx, cancel := b.liveCtx()
+			defer cancel()
+			if !botOrigin {
+				b.recordLeftEvent(ctx, upd.Chat.ID, user.ID, "left during reply wait")
 			}
+			b.deleteReplyAnchor(ctx, upd.Chat.ID, user.ID, wait.GreetingMsgID)
 		}
 	}
 	return nil
